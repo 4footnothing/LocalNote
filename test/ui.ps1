@@ -36,12 +36,12 @@ function Enter-Pin {
 }
 
 # Installs a fresh copy of the test build in $Dir, creates the PIN and leaves the notes open. Returns $true when ready.
-function Install-App([string]$Exe = "$PSScriptRoot\..\out\e2e\PrivateNotes.exe", [string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
+function Install-App([string]$Exe = "$PSScriptRoot\..\out\e2e\LocalNote.exe", [string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
   if (-not (Test-Path $Exe)) { "  no test build at $Exe (run .\build.ps1 -E2E)" | Out-Host; return $false }
   New-Item -ItemType Directory -Force $Dir | Out-Null; Copy-Item $Exe $Dir -Force
-  $p = Start-Process "$Dir\PrivateNotes.exe" -WorkingDirectory $Dir -PassThru
-  Use-App $p.Id; Start-Sleep 2; Press-Native 'OK' # "Private Notes needs a folder of its own"
-  $app = $null; for ($i = 0; $i -lt 40 -and -not $app; $i++) { Start-Sleep -Milliseconds 500; $app = Get-Process PrivateNotes -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Dir\Private Notes\PrivateNotes.exe" } | Select-Object -First 1 }
+  $p = Start-Process "$Dir\LocalNote.exe" -WorkingDirectory $Dir -PassThru
+  Use-App $p.Id; Start-Sleep 2; Press-Native 'OK' # "LocalNote needs a folder of its own"
+  $app = $null; for ($i = 0; $i -lt 40 -and -not $app; $i++) { Start-Sleep -Milliseconds 500; $app = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1 }
   if (-not $app) { "  installed copy didn't start" | Out-Host; return $false }
   Use-App $app.Id
   (Wait-Text 'Create a PIN' 20) -and (Enter-Pin) -and (Wait-Text 'Confirm your PIN' 10) -and (Enter-Pin) -and (Wait-Text 'Welcome' 60)
@@ -52,12 +52,12 @@ function Remove-App([string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
   if ((Names) -contains 'Enter PIN') { if (-not ((Enter-Pin) -and (Wait-Text 'Settings' 60))) { return $false } }
   try { Click 'Back' } catch {}; Start-Sleep 1; Click 'Settings'; Start-Sleep 1
   Inv (Buttons | Where-Object { $_.Current.Name -like 'Delete app*' } | Select-Object -First 1)
-  if (-not (Wait-Text 'Delete Private Notes?' 10)) { return $false }
+  if (-not (Wait-Text 'Delete LocalNote?' 10)) { return $false }
   $script:root.FindFirst($TA, (Cond ([Windows.Automation.ControlType]::Edit))).SetFocus(); Start-Sleep -Milliseconds 300
   [Windows.Forms.SendKeys]::SendWait('DELETE'); Start-Sleep -Milliseconds 500
   Inv (Buttons | Where-Object { $_.Current.Name -eq 'Delete app' } | Select-Object -Last 1)
-  if (-not ((Wait-Text 'To delete Private Notes and all its notes.' 10) -and (Enter-Pin))) { return $false }
+  if (-not ((Wait-Text 'To delete LocalNote and all its notes.' 10) -and (Enter-Pin))) { return $false }
   $script:proc.WaitForExit(30000) | Out-Null; Start-Sleep 6
   if ((Get-ChildItem $Dir -Force -ErrorAction SilentlyContinue).Count -eq 0) { Remove-Item $Dir -ErrorAction SilentlyContinue }
-  -not (Test-Path "$env:LOCALAPPDATA\PrivateNotes")
+  -not (Test-Path "$env:LOCALAPPDATA\LocalNote")
 }

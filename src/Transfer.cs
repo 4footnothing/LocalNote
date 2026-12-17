@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>
     /// The encrypted transfer file (.pnt), byte-for-byte the same format as the Android app's Transfer.java,
@@ -115,7 +115,7 @@ namespace PrivateNotes
         {
             byte[] raw = ReadN(input, HEADER_LEN);
             if (!Bytes.StartsWith(raw, MAGIC)) throw new IOException("not a transfer file");
-            if (raw[4] != 1) throw new IOException("made by a newer version of Private Notes");
+            if (raw[4] != 1) throw new IOException("made by a newer version of LocalNote");
             var h = new Header
             {
                 Raw = raw, KdfType = (sbyte)raw[5], PinLength = (sbyte)raw[6], Iterations = Bytes.GetInt(raw, 7), MemKiB = Bytes.GetInt(raw, 11), Lanes = (sbyte)raw[15],

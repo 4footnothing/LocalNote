@@ -10,11 +10,11 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>
     /// Keeps the app and its data where they are unless the PIN is given.
-    /// - The app lives in its own "Private Notes" folder. The folder and the exe carry "deny delete" permissions,
+    /// - The app lives in its own "LocalNote" folder. The folder and the exe carry "deny delete" permissions,
     ///   so Explorer, del, rd and Remove-Item refuse to delete or move them, and the exe can't be overwritten.
     /// - An Explorer add-in (copy hook) catches deleting, moving or renaming that folder in Explorer and asks for
     ///   the PIN first; with the right PIN the protection is lifted for that one operation.
@@ -28,10 +28,10 @@ namespace PrivateNotes
     {
         public enum Launch { Normal, Copy, Moved }
 
-        public static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrivateNotes");
+        public static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalNote");
         public static readonly string DataDir = Path.Combine(Root, "data"), CacheDir = Path.Combine(Root, "cache"), WebDir = Path.Combine(Root, "webview"), BinDir = Path.Combine(Root, "bin");
         static readonly string RegFile = Path.Combine(DataDir, "app.json");
-        public const string FolderName = "Private Notes", ExeName = "PrivateNotes.exe";
+        public const string FolderName = "LocalNote", ExeName = "LocalNote.exe";
         public const string CopyHookClsid = "{6F1E5B0E-6C3B-4E7A-9C51-3D7A0B5C2A41}";
 
         public static string ExePath { get { return Path.GetFullPath(Assembly.GetEntryAssembly().Location); } }
@@ -158,7 +158,7 @@ namespace PrivateNotes
         }
 
         /// <summary>
-        /// Makes sure this exe sits alone in a "Private Notes" folder on an NTFS drive (needed for the delete protection,
+        /// Makes sure this exe sits alone in a "LocalNote" folder on an NTFS drive (needed for the delete protection,
         /// which would otherwise land on a shared folder like the Desktop). Returns false when it relaunched from there.
         /// </summary>
         public static bool EnsureOwnFolder()
@@ -171,8 +171,8 @@ namespace PrivateNotes
             Directory.CreateDirectory(target);
             string exe = Path.Combine(target, ExeName);
             File.Copy(ExePath, exe, true);
-            MessageBox.Show("Private Notes needs a folder of its own, so it can stop the app being deleted or moved without your PIN.\n\nIt now lives here:\n" + target +
-                "\n\nUse it from that folder from now on (you can pin it to Start or the taskbar). This copy will remove itself.", "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show("LocalNote needs a folder of its own, so it can stop the app being deleted or moved without your PIN.\n\nIt now lives here:\n" + target +
+                "\n\nUse it from that folder from now on (you can pin it to Start or the taskbar). This copy will remove itself.", "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Information);
             Process.Start(new ProcessStartInfo(exe, "--cleanup " + Process.GetCurrentProcess().Id + " \"" + ExePath + "\"") { UseShellExecute = false, WorkingDirectory = target });
             return false;
         }
@@ -192,18 +192,18 @@ namespace PrivateNotes
         /// <summary>Asks for a new place, copies the app there, registers it and hands over. Returns true if this instance should exit.</summary>
         public static bool MoveInteractive(IWin32Window owner)
         {
-            using (var d = new FolderBrowserDialog { Description = "Choose where to move Private Notes. A \"" + FolderName + "\" folder is created there.", ShowNewFolderButton = true })
+            using (var d = new FolderBrowserDialog { Description = "Choose where to move LocalNote. A \"" + FolderName + "\" folder is created there.", ShowNewFolderButton = true })
             {
                 if (d.ShowDialog(owner) != DialogResult.OK) return false;
                 if (!SupportsAcl(d.SelectedPath))
                 {
-                    MessageBox.Show(owner, "That drive can't protect the app from being deleted (it isn't NTFS). Choose a folder on an NTFS drive, such as C: or D:.", "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(owner, "That drive can't protect the app from being deleted (it isn't NTFS). Choose a folder on an NTFS drive, such as C: or D:.", "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
                 }
                 string target = Path.Combine(d.SelectedPath, FolderName);
                 if (Same(target, AppDir) || IsUnder(d.SelectedPath, AppDir))
                 {
-                    MessageBox.Show(owner, "Private Notes is already in that folder. Choose a different folder or drive to move it.", "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(owner, "LocalNote is already in that folder. Choose a different folder or drive to move it.", "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return false;
                 }
                 for (int n = 2; Directory.Exists(target) && Directory.GetFileSystemEntries(target).Length > 0; n++) target = Path.Combine(d.SelectedPath, FolderName + " (" + n + ")");
@@ -286,22 +286,22 @@ namespace PrivateNotes
             try
             {
                 Directory.CreateDirectory(BinDir);
-                string dll = Path.Combine(BinDir, "PrivateNotes.CopyHook.dll");
-                byte[] bytes = Resource("PrivateNotes.CopyHook.dll");
+                string dll = Path.Combine(BinDir, "LocalNote.CopyHook.dll");
+                byte[] bytes = Resource("LocalNote.CopyHook.dll");
                 if (!File.Exists(dll) || !File.ReadAllBytes(dll).SequenceEqual(bytes)) { try { File.WriteAllBytes(dll, bytes); } catch { /* loaded by Explorer: keep the old one */ } }
                 string asmName = AssemblyName.GetAssemblyName(dll).FullName;
                 using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\CLSID\" + CopyHookClsid))
                 {
-                    k.SetValue("", "Private Notes protection");
+                    k.SetValue("", "LocalNote protection");
                     using (var s = k.CreateSubKey("InprocServer32"))
                     {
                         s.SetValue("", "mscoree.dll"); s.SetValue("ThreadingModel", "Both");
-                        s.SetValue("Class", "PrivateNotes.CopyHook"); s.SetValue("Assembly", asmName);
+                        s.SetValue("Class", "LocalNote.CopyHook"); s.SetValue("Assembly", asmName);
                         s.SetValue("RuntimeVersion", "v4.0.30319"); s.SetValue("CodeBase", "file:///" + dll.Replace('\\', '/')); // unescaped like regasm: "%20" makes COM activation fail
                     }
                 }
-                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Directory\shellex\CopyHookHandlers\PrivateNotes")) k.SetValue("", CopyHookClsid);
-                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved")) k.SetValue(CopyHookClsid, "Private Notes protection");
+                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Directory\shellex\CopyHookHandlers\LocalNote")) k.SetValue("", CopyHookClsid);
+                using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved")) k.SetValue(CopyHookClsid, "LocalNote protection");
             }
             catch { }
         }
@@ -310,7 +310,7 @@ namespace PrivateNotes
         {
             try
             {
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\shellex\CopyHookHandlers\PrivateNotes", false);
+                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Directory\shellex\CopyHookHandlers\LocalNote", false);
                 Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\CLSID\" + CopyHookClsid, false);
                 using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved", true)) if (k != null) k.DeleteValue(CopyHookClsid, false);
             }

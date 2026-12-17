@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>
     /// Keystroke shield. While the app window is in front, a low-level keyboard hook takes every key that

@@ -10,20 +10,20 @@ using System.Threading;
 using System.Windows.Forms;
 
 #if E2E
-[assembly: AssemblyTitle("Private Notes - TEST BUILD, page readable by UI Automation, do not use for real notes")]
+[assembly: AssemblyTitle("LocalNote - TEST BUILD, page readable by UI Automation, do not use for real notes")]
 #else
-[assembly: AssemblyTitle("Private Notes")]
+[assembly: AssemblyTitle("LocalNote")]
 #endif
-[assembly: AssemblyProduct("Private Notes")]
+[assembly: AssemblyProduct("LocalNote")]
 [assembly: AssemblyVersion("1.3.0.0")]
 [assembly: AssemblyFileVersion("1.3.0.0")]
 
-namespace PrivateNotes
+namespace LocalNote
 {
     static class Program
     {
         static readonly string User = Environment.UserName.Replace('\\', '_');
-        static readonly string MutexName = "Local\\PrivateNotes-main-" + User, QuitEvent = "Local\\PrivateNotes-quit-" + User;
+        static readonly string MutexName = "Local\\LocalNote-main-" + User, QuitEvent = "Local\\LocalNote-quit-" + User;
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref COPYDATASTRUCT l);
@@ -110,7 +110,7 @@ namespace PrivateNotes
             }
             catch (Exception e)
             {
-                MessageBox.Show("Private Notes needs Microsoft Edge WebView2, which comes with Windows 10 and 11 updates.\n\n" + e.Message, "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("LocalNote needs Microsoft Edge WebView2, which comes with Windows 10 and 11 updates.\n\n" + e.Message, "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return false;
             }
         }
@@ -125,7 +125,7 @@ namespace PrivateNotes
         /// <summary>Hands files to the running window and brings it to the front.</summary>
         static void Forward(List<string> files)
         {
-            IntPtr h = FindWindow(null, "Private Notes");
+            IntPtr h = FindWindow(null, "LocalNote");
             if (h == IntPtr.Zero) return;
             string text = string.Join("\n", files);
             IntPtr p = Marshal.StringToHGlobalUni(text);

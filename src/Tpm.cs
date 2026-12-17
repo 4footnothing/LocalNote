@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>
     /// RSA-2048 keys that live inside this PC's TPM (Microsoft Platform Crypto Provider).

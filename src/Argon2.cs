@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>Argon2id (RFC 9106, version 0x13) with BLAKE2b. A line-for-line port of the Android app's Argon2.java.</summary>
     static class Argon2

@@ -9,7 +9,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
-using PrivateNotes;
+using LocalNote;
 
 static class Tests
 {
@@ -317,7 +317,7 @@ static class Tests
 
         string key3 = TpmKeyOf(vf);
         v.EraseEverything();
-        Check(!TpmKeyExists(key3) && !TpmKeyExists(v.LogKeyName), "Clean-up: no Private Notes TPM keys left behind");
+        Check(!TpmKeyExists(key3) && !TpmKeyExists(v.LogKeyName), "Clean-up: no LocalNote TPM keys left behind");
         AppGuard.UnprotectData(dir);
     }
 
@@ -326,7 +326,7 @@ static class Tests
     static void Protection()
     {
         string parent = Path.Combine(work, "where");
-        string dir = Path.Combine(parent, "Private Notes"), exe = Path.Combine(dir, "PrivateNotes.exe");
+        string dir = Path.Combine(parent, "LocalNote"), exe = Path.Combine(dir, "LocalNote.exe");
         Directory.CreateDirectory(dir);
         File.WriteAllText(exe, "MZ fake");
         AppGuard.ProtectApp(dir, exe);

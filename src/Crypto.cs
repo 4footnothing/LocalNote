@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>AES-256-GCM through Windows CNG (BCrypt). Output = ciphertext || 16-byte tag, the same layout as Java's Cipher.doFinal.</summary>
     static unsafe class AesGcm

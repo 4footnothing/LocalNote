@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>
     /// Turns exported Samsung Notes files (Word .docx or Text .txt, optionally inside a .zip) into simple blocks

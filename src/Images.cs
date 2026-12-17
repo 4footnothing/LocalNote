@@ -5,7 +5,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>Shrinks a picked photo to at most 1600px, applies its EXIF rotation and re-encodes it (JPEG 85, or PNG for transparent PNG/GIF).</summary>
     static class Images

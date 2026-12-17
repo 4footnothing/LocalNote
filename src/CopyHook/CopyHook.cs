@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: ComVisible(false)]
 
-namespace PrivateNotes
+namespace LocalNote
 {
     [ComImport, Guid("000214FC-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     public interface ICopyHookW
@@ -19,7 +19,7 @@ namespace PrivateNotes
 
     /// <summary>
     /// Explorer add-in. Explorer calls it before it moves, renames or deletes any folder. If the folder is (or contains)
-    /// Private Notes or its data, it starts PrivateNotes.exe to ask "are you sure?" and for the PIN, and only lets
+    /// LocalNote or its data, it starts LocalNote.exe to ask "are you sure?" and for the PIN, and only lets
     /// Explorer go ahead if the PIN was right. Everything else (and every copy) is allowed straight away.
     /// </summary>
     [ComVisible(true), Guid("6F1E5B0E-6C3B-4E7A-9C51-3D7A0B5C2A41"), ClassInterface(ClassInterfaceType.None)]
@@ -29,7 +29,7 @@ namespace PrivateNotes
 
         [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
 
-        static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PrivateNotes");
+        static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalNote");
 
         public uint CopyCallback(IntPtr hwnd, uint wFunc, uint wFlags, string src, uint srcAttribs, string dest, uint destAttribs)
         {

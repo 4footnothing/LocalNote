@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>How the PIN is stretched into a key. Stored in the vault header.</summary>
     sealed class Kdf
@@ -77,7 +77,7 @@ namespace PrivateNotes
         {
             this.host = host;
             Dir = dataDir;
-            using (var sha = SHA256.Create()) LogKeyName = "PrivateNotes-log-" + Rand.Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(dataDir).TrimEnd('\\').ToLowerInvariant()))).Substring(0, 16);
+            using (var sha = SHA256.Create()) LogKeyName = "LocalNote-log-" + Rand.Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(dataDir).TrimEnd('\\').ToLowerInvariant()))).Substring(0, 16);
             Directory.CreateDirectory(dataDir);
             file = Path.Combine(dataDir, "vault.bin"); tmp = Path.Combine(dataDir, "vault.tmp");
             imgDir = Path.Combine(dataDir, "images");
@@ -501,7 +501,7 @@ namespace PrivateNotes
                 {
                     if (dataKey == null || transferFile == null) throw new IOException("nothing to save");
                     File.Copy(transferFile, Path.Combine(dir, TransferName()), true);
-                    File.Copy(AppGuard.ExePath, Path.Combine(dir, "Private Notes for Windows.exe"), true);
+                    File.Copy(AppGuard.ExePath, Path.Combine(dir, "LocalNote.exe"), true);
                     ok = true;
                     Log("Transfer files saved to a folder");
                 }
@@ -667,7 +667,7 @@ namespace PrivateNotes
 
         static string TpmAuth(byte[] pinKey)
         {
-            using (var h = new HMACSHA256(pinKey)) return Rand.Hex(h.ComputeHash(Encoding.ASCII.GetBytes("PrivateNotes TPM authorisation v1")));
+            using (var h = new HMACSHA256(pinKey)) return Rand.Hex(h.ComputeHash(Encoding.ASCII.GetBytes("LocalNote TPM authorisation v1")));
         }
 
         Wrapped Wrap(string pin, byte[] salt, Kdf kdf, byte[] key)
@@ -679,7 +679,7 @@ namespace PrivateNotes
                 byte[] inner = Bytes.Concat(iv, AesGcm.Encrypt(pinKey, iv, MAGIC, key));
                 if (!Tpm.Available()) return new Wrapped { Mode = MODE_PIN_ONLY, Blob = inner }; // PC without a TPM: PIN layer only (shown in Settings)
                 // With a TPM present, never fall back silently: a TPM time-out must not quietly weaken the vault.
-                string name = "PrivateNotes-vault-" + Rand.Hex(Rand.Bytes(8));
+                string name = "LocalNote-vault-" + Rand.Hex(Rand.Bytes(8));
                 try
                 {
                     Tpm.Create(name, TpmAuth(pinKey));

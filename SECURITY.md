@@ -1,4 +1,4 @@
-# Security audit: Private Notes for Windows
+# Security audit: LocalNote for Windows
 
 Audit and hardening done 17 December 2026 against the brief in `prompt.txt`. Everything marked *verified* was tested on a real Windows 10 PC (standard user, TPM 2.0).
 
@@ -30,7 +30,7 @@ The notes are well protected **at rest**. The data key is random. It's encrypted
 | F5 | DLL planting next to the exe | Low | `src/AppGuard.cs:98` | `mscoree.dll` isn't a KnownDLL. A copy dropped in the app folder loads into the app at start, before the keyboard shield, and sees the PIN. | **Fixed twice over.** The app folder also denies creating files and folders (test added), and since F14 an unsigned DLL wouldn't load anyway. |
 | F6 | Crash dumps | Low | `src/AppGuard.cs:267` | A Windows Error Reporting dump of an unlocked app can hold the key or note text. | **Fixed.** The app is excluded from WER while installed. WebView2 already runs with `--disable-breakpad`. |
 | F7 | App-level wrong-PIN wait time stored unencrypted | Low | `src/Vault.cs:642` (`prefs.json`) | Malware running as you can reset the app's 30 s to 15 min wait. | Accepted. The TPM's anti-guessing lockout is the real limit, and it can't be reset by a user. |
-| F8 | Metadata on disk | Low | `%LOCALAPPDATA%\PrivateNotes\data` | `vault.bin` size gives a rough amount of text, and the `images\` file count and sizes are visible. Titles, bodies, tags and the log are encrypted. | Accepted. |
+| F8 | Metadata on disk | Low | `%LOCALAPPDATA%\LocalNote\data` | `vault.bin` size gives a rough amount of text, and the `images\` file count and sizes are visible. Titles, bodies, tags and the log are encrypted. | Accepted. |
 | F9 | `bin\` (WebView2 loader, Explorer add-in) in a folder you can write to | Low | `src/Program.cs:102`, `src/AppGuard.cs:276` | Both files are rewritten from copies inside the exe at every start. A program running as you could swap them in the brief gap. | Accepted (anything running as you has easier routes). |
 | F10 | PCs without a TPM | Info | `src/Vault.cs:678` | Only the PIN layer then protects the key, so a copy of the files can be guessed offline (Argon2id t=3, 64 MiB; 10¹⁰ PINs). | By design and shown in Settings. Documented in the README. |
 | F11 | Decrypted notes in memory | Info | WebView2 renderer, .NET strings | JavaScript and .NET strings can't be wiped. The data key (`byte[]`) is wiped on lock (`src/Vault.cs` `LockNow`). | Inherent, documented. |
@@ -70,7 +70,7 @@ Run the automated suite first (`test\run-tests.ps1`, see the README). It covers 
 3. **UI Automation:** open *Accessibility Insights* or *Inspect.exe* on the app window. You see the window frame and no text or buttons, with or without a screen reader running.
 4. **Clipboard:** copy text in a note and press Win+V. It isn't in the history. Wait a minute: the clipboard is empty. Copy in the app, then copy something in another app: your later copy survives.
 5. **Idle and background lock:** leave the PC untouched for 5 minutes, or Alt+Tab to another program for a minute. The app shows the PIN screen.
-6. **DLL planting:** try to save any file into the app's `Private Notes` folder. Access is denied.
+6. **DLL planting:** try to save any file into the app's `LocalNote` folder. Access is denied.
 7. **Injection:** run `Get-ProcessMitigation -Id <app pid>` in PowerShell. `BinarySignature.MicrosoftSignedOnly` and `ExtensionPoint.DisableExtensionPoints` are both ON.
 8. **Build downloads:** delete `tools\` and change one character of a pinned hash in `build.ps1`. The build refuses the download.
 

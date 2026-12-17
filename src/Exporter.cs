@@ -5,7 +5,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>Builds export files (Word .docx, plain text, zip of several) from the page model. Port of Exporter.java.</summary>
     static class Exporter
@@ -39,7 +39,7 @@ namespace PrivateNotes
             }
             else
             {
-                o.Name = SafeName(Json.Str(spec, "name", "Private Notes")) + ".zip";
+                o.Name = SafeName(Json.Str(spec, "name", "LocalNote")) + ".zip";
                 o.Bytes = Zip(output);
                 o.Mime = "application/zip";
             }

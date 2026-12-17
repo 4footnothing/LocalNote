@@ -11,7 +11,7 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Win32;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>The app window: hosts the same page as the Android app in WebView2, locked down, hidden from screen capture.</summary>
     sealed class MainForm : Form, IHost
@@ -52,7 +52,7 @@ namespace PrivateNotes
         public MainForm(AppGuard.Launch launch, string[] approve, List<string> imports)
         {
             this.launch = launch; this.approve = approve; startupImports = imports;
-            Text = "Private Notes";
+            Text = "LocalNote";
             Size = new Size(1000, 760); MinimumSize = new Size(420, 560);
             StartPosition = FormStartPosition.CenterScreen;
             if (approve != null) { Size = new Size(460, 720); TopMost = true; }
@@ -89,7 +89,7 @@ namespace PrivateNotes
             if (!ok) ok = SetWindowDisplayAffinity(Handle, 0x01 /* WDA_MONITOR: shows as black instead */) && GetWindowDisplayAffinity(Handle, out a) && a == 0x01;
             if (!ok)
             {
-                MessageBox.Show("Windows wouldn't hide Private Notes from screen capture, so it won't open. Update Windows and try again.", "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Windows wouldn't hide LocalNote from screen capture, so it won't open. Update Windows and try again.", "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 Environment.Exit(3);
             }
             ApplyTitleBar();
@@ -100,7 +100,7 @@ namespace PrivateNotes
             base.OnLoad(e);
             try
             {
-                page = AppGuard.Resource("PrivateNotes.index.html");
+                page = AppGuard.Resource("LocalNote.index.html");
                 var opts = new CoreWebView2EnvironmentOptions
                 {
                     // No background traffic: no SmartScreen lookups, component updates, crash uploads or "suggestions".
@@ -140,7 +140,7 @@ namespace PrivateNotes
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Private Notes couldn't start its window (Microsoft Edge WebView2).\n\n" + ex.Message, "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("LocalNote couldn't start its window (Microsoft Edge WebView2).\n\n" + ex.Message, "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 closingForReal = true; Close();
             }
         }
@@ -332,7 +332,7 @@ namespace PrivateNotes
                 }
                 catch { ok = false; }
                 finally { printHtml = null; holder.Close(); holder.Dispose(); }
-                if (!ok) MessageBox.Show(this, "The PDF couldn't be saved.", "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (!ok) MessageBox.Show(this, "The PDF couldn't be saved.", "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             });
         }
 

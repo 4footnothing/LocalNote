@@ -1,4 +1,4 @@
-# Builds out\PrivateNotes.exe (one file, .NET Framework 4.8, which every Windows 10/11 PC has).
+# Builds out\LocalNote.exe (one file, .NET Framework 4.8, which every Windows 10/11 PC has).
 # First run downloads the C# compiler and the WebView2 SDK from nuget.org into .\tools.
 # -E2E builds a test-only copy into out\e2e\ whose page stays readable by UI Automation, so UI tests can drive the PIN pad.
 param([switch]$E2E)
@@ -27,21 +27,21 @@ $out = Join-Path $root $(if ($E2E) { 'out\e2e' } else { 'out' })
 $define = @(); if ($E2E) { $define = @('/define:E2E') }
 New-Item -ItemType Directory -Force $out | Out-Null
 
-& $csc /nologo /target:library /optimize /out:"$out\PrivateNotes.CopyHook.dll" "$root\src\CopyHook\CopyHook.cs"
+& $csc /nologo /target:library /optimize /out:"$out\LocalNote.CopyHook.dll" "$root\src\CopyHook\CopyHook.cs"
 if ($LASTEXITCODE) { throw 'CopyHook build failed' }
 
 $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.IO.Compression.dll',
           'System.Web.Extensions.dll','Microsoft.CSharp.dll', "$wv\lib\net462\Microsoft.Web.WebView2.Core.dll", "$wv\lib\net462\Microsoft.Web.WebView2.WinForms.dll") | ForEach-Object { "/r:$_" }
 $res = @(
-  "/resource:$root\web\index.html,PrivateNotes.index.html",
-  "/resource:$out\PrivateNotes.CopyHook.dll,PrivateNotes.CopyHook.dll",
+  "/resource:$root\web\index.html,LocalNote.index.html",
+  "/resource:$out\LocalNote.CopyHook.dll,LocalNote.CopyHook.dll",
   "/resource:$wv\lib\net462\Microsoft.Web.WebView2.Core.dll,Microsoft.Web.WebView2.Core.dll",
   "/resource:$wv\lib\net462\Microsoft.Web.WebView2.WinForms.dll,Microsoft.Web.WebView2.WinForms.dll",
   "/resource:$wv\runtimes\win-x64\native\WebView2Loader.dll,WebView2Loader.x64.dll",
   "/resource:$wv\runtimes\win-x86\native\WebView2Loader.dll,WebView2Loader.x86.dll",
   "/resource:$wv\runtimes\win-arm64\native\WebView2Loader.dll,WebView2Loader.arm64.dll")
 $src = Get-ChildItem "$root\src\*.cs" | ForEach-Object { $_.FullName }
-& $csc /nologo /target:winexe /platform:anycpu /optimize /unsafe /langversion:latest /nowarn:1998 /win32manifest:"$root\app.manifest" /out:"$out\PrivateNotes.exe" @define @refs @res @src
+& $csc /nologo /target:winexe /platform:anycpu /optimize /unsafe /langversion:latest /nowarn:1998 /win32manifest:"$root\app.manifest" /out:"$out\LocalNote.exe" @define @refs @res @src
 if ($LASTEXITCODE) { throw 'App build failed' }
-Remove-Item "$out\PrivateNotes.CopyHook.dll"
-Get-Item "$out\PrivateNotes.exe" | Select-Object FullName, Length
+Remove-Item "$out\LocalNote.CopyHook.dll"
+Get-Item "$out\LocalNote.exe" | Select-Object FullName, Length

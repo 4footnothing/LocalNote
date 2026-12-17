@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 
-namespace PrivateNotes
+namespace LocalNote
 {
     /// <summary>
     /// Copies transfer files to and from an Android phone plugged in by USB in "File transfer" mode, through the

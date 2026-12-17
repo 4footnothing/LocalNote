@@ -1,6 +1,6 @@
-# Private Notes for Windows
+# LocalNote for Windows
 
-The Android Private Notes app, rebuilt for Windows 10/11 as one file: `out\PrivateNotes.exe`.
+The Android Private Notes app, rebuilt for Windows 10/11 as one file: `out\LocalNote.exe`.
 It uses the same page, the same encryption (AES-256-GCM, Argon2id t=3 / 64 MiB / 4 lanes, 10-digit PIN) and the same `.pnt` transfer file, so notes move both ways between the phone and the PC.
 
 ## Build
@@ -23,8 +23,8 @@ See [SECURITY.md](SECURITY.md) for the security audit and how to test the defenc
 
 ## Using it
 
-Put `PrivateNotes.exe` anywhere. On first start it moves itself into a `Private Notes` folder there,
-because the folder is what gets protected. Notes live in `%LOCALAPPDATA%\PrivateNotes\data`.
+Put `LocalNote.exe` anywhere. On first start it moves itself into a `LocalNote` folder there,
+because the folder is what gets protected. Notes live in `%LOCALAPPDATA%\LocalNote\data`.
 
 | Want to… | How |
 |---|---|
@@ -62,7 +62,7 @@ A copy of the exe never carries notes. Opening a copy says so.
 ## Changes
 
 **17 December 2026**
-- Activity log: its TPM key was shared by every Private Notes vault on the PC, and creating a key replaces one with the same name. A second vault (the test suite was enough) left the app unable to read its log, and it silently stopped logging. Each data folder now has its own log key, and a log whose key is gone starts again.
+- Activity log: its TPM key was shared by every LocalNote vault on the PC, and creating a key replaces one with the same name. A second vault (the test suite was enough) left the app unable to read its log, and it silently stopped logging. Each data folder now has its own log key, and a log whose key is gone starts again.
 - Settings › Change PIN said "6-digit"; PINs are 10 digits.
 - Security audit (see [SECURITY.md](SECURITY.md)): page hidden from UI Automation, private clipboard, 5-minute idle lock, no crash reports, no files can be added to the app folder.
 - Locks after about a minute in the background; only Microsoft-signed DLLs load into the app; the build checks the SHA-512 of the compiler and WebView2 packages it downloads.

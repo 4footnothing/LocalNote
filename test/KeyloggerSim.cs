@@ -1,4 +1,4 @@
-﻿// Keylogger simulation: proves what common user-mode keyloggers see while Private Notes has focus.
+﻿// Keylogger simulation: proves what common user-mode keyloggers see while LocalNote has focus.
 //   KeyloggerSim.exe logger <seconds>   - a fake keylogger using three capture methods at once
 //   KeyloggerSim.exe app <text>         - a window with the app's keystroke shield that types <text> into itself
 using System;
@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
-using PrivateNotes;
+using LocalNote;
 
 static class KeyloggerSim
 {

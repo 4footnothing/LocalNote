@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;">
-<title>Private Notes</title>
+<title>LocalNote</title>
 <style>
 :root{
   --bg:#ffffff; --bg2:#f7f7f5; --card:#ffffff; --text:#37352f; --text2:rgba(55,53,47,.65); --text3:rgba(55,53,47,.42);
@@ -332,7 +332,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
 <section id="home" class="screen">
   <header class="topbar" id="homeBar">
     <button class="tb-btn" id="folderBack" aria-label="Back" hidden></button>
-    <div class="tb-title"><span class="ws" id="wsIcon"></span><span id="folderIcon" hidden></span><span class="t" id="homeTitle">Private Notes</span></div>
+    <div class="tb-title"><span class="ws" id="wsIcon"></span><span id="folderIcon" hidden></span><span class="t" id="homeTitle">LocalNote</span></div>
     <button class="tb-btn" id="searchBtn" aria-label="Search"></button>
     <button class="tb-btn" id="settingsBtn" aria-label="Settings"></button>
     <button class="tb-btn" id="folderMore" aria-label="Folder options" hidden></button>
@@ -420,7 +420,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
       <div class="group">
         <button class="set-row" id="moveAppRow"><span data-ic="upload"></span><div class="set-main"><div class="set-t">Move app</div><div class="set-d">To another folder or drive. Needs your PIN.</div></div><span data-ic="chev"></span></button>
         <button class="set-row danger" id="eraseRow"><span data-ic="trash"></span><div class="set-main"><div class="set-t">Erase all notes</div><div class="set-d">Deletes every page, image and your PIN</div></div></button>
-        <button class="set-row danger" id="deleteAppRow"><span data-ic="trash"></span><div class="set-main"><div class="set-t">Delete app</div><div class="set-d">Removes Private Notes and all its notes from this PC</div></div></button>
+        <button class="set-row danger" id="deleteAppRow"><span data-ic="trash"></span><div class="set-main"><div class="set-t">Delete app</div><div class="set-d">Removes LocalNote and all its notes from this PC</div></div></button>
       </div>
       <div class="note-foot">Your notes and images are stored only on this PC, encrypted with a key that needs both your PIN and this PC's security chip (TPM). The app never goes online, so nothing leaves the PC unless you export it. Screenshots, screen sharing and streams show nothing where this window is, and what you type here is taken off the keyboard before other programs can read it. The app and its notes can't be moved or deleted without your PIN, and a copy of the app never carries your notes.</div>
     </div>
@@ -757,7 +757,7 @@ function startSetup() {
   lockFoot('restore');
   Pad.set({
     title: 'Create a PIN',
-    sub: "Choose " + S.newPinLength + " digits. You'll need them every time you open Private Notes.",
+    sub: "Choose " + S.newPinLength + " digits. You'll need them every time you open LocalNote.",
     onEnter: first => {
       Pad.set({
         title: 'Confirm your PIN', sub: 'Enter the same ' + S.newPinLength + ' digits again.', onCancel: startSetup,
@@ -780,7 +780,7 @@ function startUnlock(wait) {
   wipe();
   showScreen('lock');
   lockFoot('forgot');
-  Pad.set({ title: 'Enter PIN', sub: 'Private Notes is locked', onEnter: unlockWith, len: S.pinLength });
+  Pad.set({ title: 'Enter PIN', sub: 'LocalNote is locked', onEnter: unlockWith, len: S.pinLength });
   if (wait > 0) Pad.lockout(wait); else Pad.clearLockout();
 }
 
@@ -804,7 +804,7 @@ function startUpgrade(data) {
   lockFoot('');
   const ask = () => Pad.set({
     title: 'Security upgrade',
-    sub: 'Private Notes now uses ' + S.newPinLength + '-digit PINs and stronger protection (Argon2id). Choose your new ' + S.newPinLength + '-digit PIN.',
+    sub: 'LocalNote now uses ' + S.newPinLength + '-digit PINs and stronger protection (Argon2id). Choose your new ' + S.newPinLength + '-digit PIN.',
     onEnter: first => {
       Pad.set({
         title: 'Confirm new PIN', sub: 'Enter the same ' + S.newPinLength + ' digits again.', onCancel: ask,
@@ -1098,7 +1098,7 @@ function renderHome() {
   $('#folderBack').hidden = !f; $('#wsIcon').hidden = !!f; $('#folderIcon').hidden = !f;
   $('#settingsBtn').hidden = !!f; $('#folderMore').hidden = !f;
   $('#folderIcon').textContent = f ? folderIcon(f) : '';
-  $('#homeTitle').textContent = f ? f.name : 'Private Notes';
+  $('#homeTitle').textContent = f ? f.name : 'LocalNote';
 
   if (S.query.trim()) { renderSearch(list); return; }
   const sortHead = label => h('div', { class: 'sec-head' }, h('div', { class: 'label', text: label }),
@@ -2159,7 +2159,7 @@ function importHelp() {
         h('li', {}, 'In ', h('b', { text: 'Samsung Notes' }), ', touch and hold a note, then tap ', h('b', { text: 'All' }), ' to select every note.'),
         h('li', {}, 'Tap ', h('b', { text: 'Save as file' }), ' (under More) and choose ', h('b', { text: 'Microsoft Word file' }), ' — it keeps headings, lists and checklists. ', h('b', { text: 'Text file' }), ' works too.'),
         h('li', {}, 'Copy the files to this PC (USB cable or OneDrive), then click ', h('b', { text: 'Choose files' }), ', open the folder Samsung Notes saved to and select them all.')),
-      h('div', { class: 'sheet-note', text: 'Word, Text and .zip files can also be dragged onto PrivateNotes.exe. Only typed text comes across; handwriting and pictures are left out. The exported files are not encrypted, so delete them once your notes are in.' }),
+      h('div', { class: 'sheet-note', text: 'Word, Text and .zip files can also be dragged onto LocalNote.exe. Only typed text comes across; handwriting and pictures are left out. The exported files are not encrypted, so delete them once your notes are in.' }),
       h('div', { class: 'sheet-actions' }, h('button', { class: 'btn primary', onclick: () => { entry.close(); chooseFiles(); } }, icon('download'), 'Choose files')))
   });
 }
@@ -2223,7 +2223,7 @@ async function showImport(res) {
     skipped.map(s => h('div', { class: 'sk', text: s })));
   const withImages = fresh.filter(i => i.images).length;
   const notes = [];
-  if (dups) notes.push(dups + (dups === 1 ? ' page is' : ' pages are') + ' already in Private Notes and will be skipped.');
+  if (dups) notes.push(dups + (dups === 1 ? ' page is' : ' pages are') + ' already in LocalNote and will be skipped.');
   if (withImages) notes.push('Pictures and handwriting in ' + withImages + (withImages === 1 ? ' note' : ' notes') + " can't be imported; the text will be.");
   if (!fresh.length) {
     await dialog({ title: 'Nothing to import', message: notes.join(' ') || 'None of those files had notes that could be read.', extra: list, confirm: 'OK', cancel: null });
@@ -2404,7 +2404,7 @@ const XFER_ERRORS = {
   no_storage: 'The phone is locked or hasn’t allowed access. Unlock it, and tap Allow if it asks “Allow access to phone data?”.',
   send_failed: 'The copy didn’t finish. Check the phone has free space and stays unlocked, then try again.',
   no_package: 'The transfer file has expired. Start the transfer again.',
-  locked: 'Private Notes locked itself. Start the transfer again.'
+  locked: 'LocalNote locked itself. Start the transfer again.'
 };
 function startTransfer() {
   closeAllOverlays();
@@ -2468,7 +2468,7 @@ function renderTransfer() {
     body.append(
       h('div', { class: 'big-ic' }, icon('usb')),
       h('h1', { text: 'Move to another device' }),
-      h('p', { class: 'lead', text: 'Packs everything in Private Notes (pages, folders, images and the activity log) into one encrypted transfer file, for your Android phone or another Windows PC. Your notes stay on this PC too.' }),
+      h('p', { class: 'lead', text: 'Packs everything in LocalNote (pages, folders, images and the activity log) into one encrypted transfer file, for your Android phone or another Windows PC. Your notes stay on this PC too.' }),
       h('div', { class: 'label', text: 'You’ll need' }),
       h('ol', { class: 'steps' },
         li('For an ', b('Android phone'), ': a USB cable, and Private Notes installed on the phone.'),
@@ -2489,20 +2489,20 @@ function renderTransfer() {
       h('div', { class: 'acts' },
         h('button', { class: 'btn primary', disabled: x.busy ? true : null, onclick: usbCopy }, x.busy === 'usb' ? h('span', { class: 'spin', style: 'border-top-color:#fff' }) : icon('usb'), x.busy === 'usb' ? 'Copying… keep the phone connected' : 'Copy to the phone'),
         h('button', { class: 'btn secondary', disabled: x.busy ? true : null, onclick: saveCopy }, 'Another PC? Save the transfer files to a folder')),
-      h('p', { class: 'note-foot', text: 'Saving writes two files: the encrypted transfer file and Private Notes for Windows.exe. A USB stick works well.' }));
+      h('p', { class: 'note-foot', text: 'Saving writes two files: the encrypted transfer file and LocalNote.exe. A USB stick works well.' }));
   } else if (x.step === 'done') {
     const usb = x.how === 'usb';
     body.append(
       h('div', { class: 'big-ic good' }, icon('done')),
       h('h1', { text: usb ? 'Copied to the phone' : 'Transfer files saved' }),
-      h('p', { class: 'lead', text: usb ? 'The transfer file is now in the phone’s Download folder. You can unplug the cable.' : 'Two files were saved: Private Notes for Windows.exe and the encrypted transfer file.' }),
+      h('p', { class: 'lead', text: usb ? 'The transfer file is now in the phone’s Download folder. You can unplug the cable.' : 'Two files were saved: LocalNote.exe and the encrypted transfer file.' }),
       h('div', { class: 'label', text: usb ? 'Now, on the phone' : 'Now, on the other device' }),
       usb ? h('ol', { class: 'steps' },
         li('Open Private Notes. If it already has notes, erase them first in Settings (or use a phone that hasn’t set it up yet).'),
         li('Tap ', b('Restore from another phone'), '.'),
         li('Choose ', b('Private Notes transfer….pnt'), ' in Download and enter your PIN.'))
       : h('ol', { class: 'steps' },
-        li('Another PC: run ', b('Private Notes for Windows.exe'), ', click ', b('Restore from another device'), ', choose the .pnt file and enter your PIN.'),
+        li('Another PC: run ', b('LocalNote.exe'), ', click ', b('Restore from another device'), ', choose the .pnt file and enter your PIN.'),
         li('An Android phone: put the .pnt file in the phone’s Download folder, then in Private Notes tap ', b('Restore from another phone'), '.')),
       h('div', { class: 'box info', text: 'Your notes are still on this PC. If you no longer need them here, use Erase all notes in Settings once the other device is set up.' }),
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: endTransfer }, 'Done')));
@@ -2523,28 +2523,28 @@ function pinThen(sub, method, busyText) {
     } });
 }
 async function moveAppFlow() {
-  if (!await dialog({ title: 'Move Private Notes?', message: 'You’ll choose a new folder or drive, and the app moves there. Your notes stay encrypted on this PC and come with it.', confirm: 'Continue' })) return;
-  pinThen('To move Private Notes.', 'moveApp', 'Choose the new folder…');
+  if (!await dialog({ title: 'Move LocalNote?', message: 'You’ll choose a new folder or drive, and the app moves there. Your notes stay encrypted on this PC and come with it.', confirm: 'Continue' })) return;
+  pinThen('To move LocalNote.', 'moveApp', 'Choose the new folder…');
 }
 window.__moveCancelled = () => { Pad.clearLockout(); showScreen('settings', true); renderSettings(); toast('Not moved'); };
 async function deleteAppFlow() {
-  if (!await dialog({ title: 'Delete Private Notes?', message: 'Are you sure? This removes the app and permanently deletes every page, image and your PIN from this PC. It cannot be undone. Type DELETE to confirm.', confirm: 'Delete app', danger: true, match: 'DELETE', placeholder: 'DELETE' })) return;
-  pinThen('To delete Private Notes and all its notes.', 'deleteApp', 'Deleting…');
+  if (!await dialog({ title: 'Delete LocalNote?', message: 'Are you sure? This removes the app and permanently deletes every page, image and your PIN from this PC. It cannot be undone. Type DELETE to confirm.', confirm: 'Delete app', danger: true, match: 'DELETE', placeholder: 'DELETE' })) return;
+  pinThen('To delete LocalNote and all its notes.', 'deleteApp', 'Deleting…');
 }
 function copyScreen(W) {
   showScreen('lock'); lockFoot('');
-  Pad.set({ title: 'This is a copy', sub: 'Copies of Private Notes never carry any notes. Your notes stay with the original app' + (W.original ? ' in ' + W.original : '') + '. To move the app, open the original and use Settings › Move app.', onEnter: () => ({}) });
+  Pad.set({ title: 'This is a copy', sub: 'Copies of LocalNote never carry any notes. Your notes stay with the original app' + (W.original ? ' in ' + W.original : '') + '. To move the app, open the original and use Settings › Move app.', onEnter: () => ({}) });
   $('#keypad').hidden = true; $('#dots').hidden = true;
 }
 async function approveFlow(W) {
   const what = { delete: 'delete', move: 'move', rename: 'rename' }[W.op] || 'change';
   const ok = await dialog({ title: 'Are you sure?', danger: W.op === 'delete', confirm: W.op === 'delete' ? 'Delete' : 'Continue',
-    message: 'Windows was asked to ' + what + ' Private Notes' + (W.op === 'delete' ? ' and all its notes' : '') + ':\n' + W.src + (W.dest ? '\n→ ' + W.dest : '') + '\nThis needs your PIN.' });
+    message: 'Windows was asked to ' + what + ' LocalNote' + (W.op === 'delete' ? ' and all its notes' : '') + ':\n' + W.src + (W.dest ? '\n→ ' + W.dest : '') + '\nThis needs your PIN.' });
   if (!ok) { Bridge.win('approveCancel'); return; }
   const st = await api('status');
   if (!st.setup) { api('approveFileOp', ''); return; } // no notes yet: nothing to protect
   showScreen('lock'); lockFoot('');
-  Pad.set({ title: 'Enter your PIN', sub: 'To ' + what + ' Private Notes.', len: st.pinLength || S.newPinLength, onCancel: () => Bridge.win('approveCancel'),
+  Pad.set({ title: 'Enter your PIN', sub: 'To ' + what + ' LocalNote.', len: st.pinLength || S.newPinLength, onCancel: () => Bridge.win('approveCancel'),
     onEnter: async pin => {
       Pad.msg('Checking…', false, true);
       const r = await api('approveFileOp', pin);
@@ -2622,7 +2622,7 @@ function boot() {
   $('#lockNowRow').onclick = () => { flush(); api('lock'); startUnlock(0); };
   $('#eraseRow').onclick = eraseFlow;
   $('#importRow').onclick = importHelp;
-  $('#exportAllRow').onclick = () => exportMenu(sortNotes(S.data.notes), 'Private Notes');
+  $('#exportAllRow').onclick = () => exportMenu(sortNotes(S.data.notes), 'LocalNote');
   $('#transferRow').onclick = startTransfer;
   $('#moveAppRow').onclick = moveAppFlow;
   $('#deleteAppRow').onclick = deleteAppFlow;
@@ -2676,7 +2676,7 @@ function boot() {
     if (st.newPinLength) S.newPinLength = st.newPinLength;
     S.pinLength = st.pinLength || S.newPinLength;
     if (!st.ok || !st.setup) startSetup(); else startUnlock(st.wait);
-    if (W.mode === 'moved' && st.setup) $('#lockSub').textContent = 'Private Notes was moved to a new place. Enter your PIN to allow it.';
+    if (W.mode === 'moved' && st.setup) $('#lockSub').textContent = 'LocalNote was moved to a new place. Enter your PIN to allow it.';
   });
 }
 boot();
