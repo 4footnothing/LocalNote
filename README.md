@@ -69,3 +69,7 @@ A copy of the exe never carries notes. Opening a copy says so.
 - Activity log is now encrypted with your PIN. A red-team test found the log could be read without the PIN (it leaked the PC name and your unlock/wrong-PIN history, though never note content). The history now needs the PIN; only wrong-PIN attempts made while locked sit in a small file readable without it, and they fold into the main log when you next unlock.
 - `build.ps1 -E2E` makes a test-only build for UI tests (`test\ui.ps1`).
 - WebP/HEIC images aren't decoded on Windows. The app can't build or install the Android APK; the phone needs Private Notes already installed.
+
+## License
+
+MIT — free to use, modify and distribute. See [LICENSE](LICENSE).
