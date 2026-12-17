@@ -190,11 +190,13 @@ namespace LocalNote
             if (launch == AppGuard.Launch.Copy) win["original"] = AppGuard.RegisteredExe();
             win["path"] = AppGuard.ExePath;
             var st = new Dictionary<string, object> { { "theme", vault.ThemePref() }, { "sysDark", SysDark() }, { "win", win } };
-            // Page text (notes, PIN pad layout) is kept out of UI Automation, where any program can read it. No screen-reader exception:
-            // any program can set that flag. WebView2 ignores --disable-renderer-accessibility once a UIA client asks, and Chromium
-            // ignores aria-hidden on <html>/<body>, so every top-level element, including overlays added later, is marked hidden.
+            // Partial UI Automation hiding: aria-hidden on every top-level element. NOTE (F17): this reliably hides the lock
+            // screen and non-interactive content, but Chromium keeps focusable content (the unlocked note list's cards/buttons)
+            // in the accessibility tree despite an aria-hidden ancestor, so note titles/previews still leak to UIA while unlocked.
+            // A complete fix is unresolved: the page's UIA provider is served by the browser process (not subclassable from here)
+            // and WebView2 ignores --disable-renderer-accessibility once a client attaches. The test build (-E2E) skips this so UI tests can read the page.
 #if E2E
-            const string hide = ""; // test-only build (build.ps1 -E2E): the page stays readable so UI tests can drive the PIN pad
+            const string hide = "";
 #else
             const string hide = @"document.addEventListener('DOMContentLoaded', () => {
     const hideAll = () => { for (const el of document.body.children) el.setAttribute('aria-hidden', 'true'); };
