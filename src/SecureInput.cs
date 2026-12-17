@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace PrivateNotes
+{
+    /// <summary>
+    /// Keystroke shield. While the app window is in front, a low-level keyboard hook takes every key that
+    /// would type a character, stops it there (so it never reaches the rest of Windows' input system, other
+    /// keyboard hooks or key-state polling), and hands the character straight to the app instead.
+    /// The hook is re-installed every couple of seconds so it stays first in line.
+    /// Keys that type nothing (arrows, Backspace, Enter, shortcuts) pass through normally.
+    /// </summary>
+    sealed class SecureInput : IDisposable
+    {
+        const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
+        const int LLKHF_INJECTED = 0x10, LLKHF_ALTDOWN = 0x20;
+        const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_CAPITAL = 0x14, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct KBDLLHOOKSTRUCT { public int vkCode, scanCode, flags, time; public IntPtr extra; }
+        delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr mod, int thread);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll")] static extern short GetKeyState(int vk);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(int thread);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ToUnicodeEx(int vk, int scan, byte[] state, StringBuilder buf, int bufLen, int flags, IntPtr hkl);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+
+        readonly HookProc proc;
+        readonly Func<IntPtr> window;
+        readonly Action<string> deliver;
+        readonly HashSet<int> swallowed = new HashSet<int>();
+        IntPtr hook;
+        /// <summary>Test switch: also shield synthetic keystrokes (normally passed through, e.g. the on-screen keyboard).</summary>
+        public bool ShieldInjected;
+
+        /// <param name="window">the main window; keys are only taken while exactly this window is in front</param>
+        /// <param name="deliver">receives each character, on the thread that called Install (must pump messages)</param>
+        public SecureInput(Func<IntPtr> window, Action<string> deliver)
+        {
+            this.window = window; this.deliver = deliver; proc = Hook;
+        }
+
+        public bool Installed { get { return hook != IntPtr.Zero; } }
+
+        /// <summary>(Re)installs the hook so it is the newest one, which Windows calls first.</summary>
+        public void Install()
+        {
+            IntPtr fresh = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
+            if (fresh == IntPtr.Zero) return; // keep the old one rather than none
+            if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook);
+            hook = fresh;
+        }
+
+        public void Dispose() { if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+
+        static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+        IntPtr Hook(int code, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                if (code >= 0) { if (Handle((int)wParam, (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT)))) return (IntPtr)1; }
+            }
+            catch { /* never break the keyboard */ }
+            return CallNextHookEx(hook, code, wParam, lParam);
+        }
+
+        bool Handle(int msg, KBDLLHOOKSTRUCT k)
+        {
+            bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            if (!down) return swallowed.Remove(k.vkCode); // swallow the key-up of a key we took
+            if (GetForegroundWindow() != window()) return false;
+            if ((k.flags & LLKHF_INJECTED) != 0 && !ShieldInjected) return false;
+            bool ctrl = Down(VK_CONTROL), alt = (k.flags & LLKHF_ALTDOWN) != 0 || Down(VK_MENU);
+            if (Down(VK_LWIN) || Down(VK_RWIN)) return false;
+            if (ctrl != alt) return false; // Ctrl+… and Alt+… are shortcuts; Ctrl+Alt is AltGr
+            IntPtr hkl = GetKeyboardLayout(0);
+            int lang = (int)((long)hkl & 0x3FF);
+            // shortcut: CJK input methods compose text in their own window, so their keys pass through unshielded; a TSF-aware shield would cover them.
+            if (lang == 0x04 || lang == 0x11 || lang == 0x12) return false;
+            var state = new byte[256];
+            if (Down(VK_SHIFT)) state[VK_SHIFT] = 0x80;
+            if (ctrl && alt) { state[VK_CONTROL] = 0x80; state[VK_MENU] = 0x80; }
+            if ((GetKeyState(VK_CAPITAL) & 1) != 0) state[VK_CAPITAL] = 0x01;
+            var buf = new StringBuilder(8);
+            int n = ToUnicodeEx(k.vkCode, k.scanCode, state, buf, buf.Capacity, 0x4 /* don't change keyboard state */, hkl);
+            if (n <= 0) return false; // dead key or no character
+            string s = buf.ToString(0, n);
+            foreach (char c in s) if (c < 0x20 || c == 0x7F) return false; // Enter, Tab, Backspace, Esc…
+            swallowed.Add(k.vkCode);
+            deliver(s);
+            return true;
+        }
+    }
+}

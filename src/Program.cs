@@ -1,0 +1,159 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+#if E2E
+[assembly: AssemblyTitle("Private Notes - TEST BUILD, page readable by UI Automation, do not use for real notes")]
+#else
+[assembly: AssemblyTitle("Private Notes")]
+#endif
+[assembly: AssemblyProduct("Private Notes")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
+
+namespace PrivateNotes
+{
+    static class Program
+    {
+        static readonly string User = Environment.UserName.Replace('\\', '_');
+        static readonly string MutexName = "Local\\PrivateNotes-main-" + User, QuitEvent = "Local\\PrivateNotes-quit-" + User;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref COPYDATASTRUCT l);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+        [StructLayout(LayoutKind.Sequential)] struct COPYDATASTRUCT { public IntPtr dwData; public int cbData; public IntPtr lpData; }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            AppGuard.HardenProcess(); // first, before anything loads a DLL (best effort: Windows 10+ always supports it)
+            // The WebView2 assemblies travel inside the exe, so the app stays a single file you can move around.
+            AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
+            {
+                string name = new AssemblyName(e.Name).Name;
+                byte[] b = name.StartsWith("Microsoft.Web.WebView2.") ? AppGuard.Resource(name + ".dll") : null;
+                return b == null ? null : Assembly.Load(b);
+            };
+            try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { } // per-monitor v2
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            return Run(args);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static int Run(string[] args)
+        {
+            string[] approve = null;
+            var files = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--approve" && i + 3 < args.Length) { approve = new[] { args[i + 1], args[i + 2], args[i + 3] }; i += 3; }
+                else if (args[i] == "--cleanup" && i + 2 < args.Length)
+                {
+                    int pid = int.Parse(args[i + 1]); string old = args[i + 2]; i += 2;
+                    AppGuard.Cleanup(pid, old); // waits for the old instance to exit, so it no longer holds the single-instance mutex
+                }
+                else if (File.Exists(args[i])) files.Add(Path.GetFullPath(args[i]));
+            }
+
+            if (!PrepareWebView()) return 2;
+
+            if (approve != null)
+            {
+                // Started by the Explorer add-in: ask "are you sure?" and for the PIN. Exit code 0 lets Explorer go ahead.
+                var form = new MainForm(AppGuard.Launch.Normal, approve, null);
+                Application.Run(form);
+                return form.ExitCode;
+            }
+
+            bool first;
+            using (var mutex = new Mutex(true, MutexName, out first))
+            {
+                if (!first) { Forward(files); return 0; }
+                if (!AppGuard.EnsureOwnFolder()) return 0;
+                Directory.CreateDirectory(AppGuard.DataDir);
+                var launch = AppGuard.Check();
+                if (launch == AppGuard.Launch.Moved && !File.Exists(Path.Combine(AppGuard.DataDir, "vault.bin"))) { AppGuard.AcceptNewLocation(); launch = AppGuard.Launch.Normal; }
+                if (launch == AppGuard.Launch.Normal) AppGuard.ProtectApp(AppGuard.AppDir, AppGuard.ExePath);
+                AppGuard.RegisterCopyHook();
+                AppGuard.ExcludeFromCrashReports();
+                var form = new MainForm(launch, null, launch == AppGuard.Launch.Copy ? null : files);
+                var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEvent);
+                new Thread(() => { quit.WaitOne(); try { form.BeginInvoke((Action)(() => form.Close())); } catch { } }) { IsBackground = true }.Start();
+                Application.Run(form);
+                mutex.ReleaseMutex();
+                return 0;
+            }
+        }
+
+        /// <summary>Puts the right WebView2Loader.dll next to the data (it can't be loaded from inside the exe).</summary>
+        static bool PrepareWebView()
+        {
+            try
+            {
+                string arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : Environment.Is64BitProcess ? "x64" : "x86";
+                string dir = Path.Combine(AppGuard.BinDir, arch);
+                Directory.CreateDirectory(dir);
+                string dll = Path.Combine(dir, "WebView2Loader.dll");
+                byte[] want = AppGuard.Resource("WebView2Loader." + arch + ".dll");
+                if (!File.Exists(dll) || !File.ReadAllBytes(dll).SequenceEqual(want)) File.WriteAllBytes(dll, want);
+                SetLoader(dir);
+                return true;
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show("Private Notes needs Microsoft Edge WebView2, which comes with Windows 10 and 11 updates.\n\n" + e.Message, "Private Notes", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void SetLoader(string dir)
+        {
+            Microsoft.Web.WebView2.Core.CoreWebView2Environment.SetLoaderDllFolderPath(dir);
+            Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString(); // throws if the runtime is missing
+        }
+
+        /// <summary>Hands files to the running window and brings it to the front.</summary>
+        static void Forward(List<string> files)
+        {
+            IntPtr h = FindWindow(null, "Private Notes");
+            if (h == IntPtr.Zero) return;
+            string text = string.Join("\n", files);
+            IntPtr p = Marshal.StringToHGlobalUni(text);
+            try
+            {
+                var cds = new COPYDATASTRUCT { cbData = (text.Length + 1) * 2, lpData = p };
+                SendMessage(h, 0x004A, IntPtr.Zero, ref cds);
+            }
+            finally { Marshal.FreeHGlobal(p); }
+            SetForegroundWindow(h);
+        }
+
+        /// <summary>Asks the main window to save, lock and close, and waits until it has.</summary>
+        public static void QuitMainInstance()
+        {
+            try
+            {
+                EventWaitHandle ev;
+                if (!EventWaitHandle.TryOpenExisting(QuitEvent, out ev)) return; // no main window running
+                using (ev) ev.Set();
+                using (var m = new Mutex(false, MutexName))
+                {
+                    try { if (m.WaitOne(8000)) m.ReleaseMutex(); }
+                    catch (AbandonedMutexException) { }
+                }
+                Thread.Sleep(500);
+            }
+            catch { }
+        }
+    }
+}

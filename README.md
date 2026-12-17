@@ -1,0 +1,71 @@
+# Private Notes for Windows
+
+The Android Private Notes app, rebuilt for Windows 10/11 as one file: `out\PrivateNotes.exe`.
+It uses the same page, the same encryption (AES-256-GCM, Argon2id t=3 / 64 MiB / 4 lanes, 10-digit PIN) and the same `.pnt` transfer file, so notes move both ways between the phone and the PC.
+
+## Build
+
+```powershell
+.\build.ps1          # downloads the C# compiler + WebView2 SDK from nuget.org on first run (checked against pinned SHA-512s)
+.\build.ps1 -E2E     # test-only build in out\e2e\: page readable by UI Automation, never use it for real notes
+```
+
+UI tests drive the test build with `test\ui.ps1` (`Install-App`, `Enter-Pin`, `Click`, `Remove-App`). The normal build hides its page from UI Automation, so it can't be scripted.
+
+```powershell
+.\test\run-tests.ps1 -JavaHarness <folder with the compiled Android interop harness: classes\ + json.jar> -Samples <Android app's test\samples>
+```
+
+The tests check Argon2 against RFC 9106 and the Android Java code, `.pnt` files both ways
+against the Android `Transfer.java`, the importer/exporter against the Android versions, the TPM vault and activity log, and the file protection.
+Set `PN_TEST_WRONG_PIN=1` to also test a wrong PIN. Each wrong PIN counts against Windows' TPM anti-guessing limit, so it's off by default.
+See [SECURITY.md](SECURITY.md) for the security audit and how to test the defences by hand.
+
+## Using it
+
+Put `PrivateNotes.exe` anywhere. On first start it moves itself into a `Private Notes` folder there,
+because the folder is what gets protected. Notes live in `%LOCALAPPDATA%\PrivateNotes\data`.
+
+| Want to… | How |
+|---|---|
+| Move the app | Settings › Move app (PIN). Moving it in Explorer also asks for the PIN. |
+| Delete the app | Settings › Delete app (are-you-sure, then PIN). Deleting the folder in Explorer also asks. |
+| Phone → PC | Phone: Settings › Transfer › save files. PC: *Restore from another device* › *Find it on a connected phone* (USB, File transfer) or choose the `.pnt`. |
+| PC → phone | Settings › Transfer to another device › *Copy to the phone* (puts the `.pnt` in Download). On the phone: *Restore from another phone*. |
+| PC → PC | Same screen › *Save the transfer files to a folder*. This writes the exe and the `.pnt` together. |
+
+A copy of the exe never carries notes. Opening a copy says so.
+
+## What protects what
+
+- **Notes on disk.** The key is encrypted with your PIN (Argon2id) and then by a TPM key that only opens with a value derived from your PIN. Admin rights don't open it, copying the files to another PC doesn't open it, and the TPM's anti-guessing limit slows PIN guessing.
+- **Screen capture, sharing, streaming, remote viewers.** The window is excluded from capture (`WDA_EXCLUDEFROMCAPTURE`) and shows as nothing. If Windows can't do that, the app won't open.
+- **Keyloggers.** While the window is in front, typed characters are taken off the keyboard with a low-level hook and handed to the app directly, so other programs' hooks, raw input and key polling don't get them. The PIN pad also shuffles after every digit. Keys 1–0 pick button *positions*, so even a logger that does see keys only learns positions.
+- **Programs reading the window's text.** The page hides itself from UI Automation, so other programs (UI scrapers, desktop AI agents) see an empty window instead of your notes and the PIN pad layout. Screen readers can't read it either; that's deliberate.
+- **Clipboard.** Text you copy or cut in the app is kept out of clipboard history (Win+V), the cloud clipboard and clipboard managers that honour Windows' privacy flag. It's cleared after a minute, or when the app locks, unless you've copied something else since.
+- **Walking away.** The app locks after 5 minutes without keyboard or mouse input, after about a minute behind another program's window, and also when it's minimised or closed, when Windows locks, and when the PC sleeps.
+- **Code injected into the app.** Only Microsoft-signed DLLs can load into it, and Windows' legacy injection points (global hook DLLs, AppInit_DLLs) are switched off for it. Third-party Explorer add-ons don't show in its file dialogs as a result.
+- **Crash reports.** The app is excluded from Windows Error Reporting, so a crash dump can't carry the unlocked key or note text.
+- **Move / delete.** Folder permissions deny deleting or moving the app and its data, and adding files next to the exe (so no DLL can be planted there). An Explorer add-in asks "are you sure?" and for the PIN. A moved app asks for the PIN before it opens the notes.
+
+## Limits (honest)
+
+- An attacker with **admin rights** can't read your notes, but can still **delete** them or change folder permissions. Nothing in user space can stop an admin from destroying files.
+- **Kernel-level** keyloggers and screen grabbers, or malware running while the app is **unlocked** (it can read memory), are out of reach for any normal app.
+- `move` in a command prompt within the same drive skips the Explorer add-in. The app then sees it was moved and asks for the PIN before opening.
+- Windows' file dialogs (choose files, save export) aren't hidden from capture. They show file names, not notes.
+- Wrong PINs count toward the TPM anti-guessing limit that **Windows Hello PIN sign-in shares**. After several wrong PINs, both pause for a while.
+- On a PC **without a TPM**, only the PIN layer protects the notes (Settings says so). Someone with a copy of the files can then guess offline. Argon2id makes each guess expensive, but trying all 10 billion PINs is within reach of a well-equipped attacker (roughly days to months of GPU time).
+- Clipboard managers that ignore Windows' privacy flag can still read what you copy while it's on the clipboard. Copying from the app gives plain text (no formatting), the same as pasting into it.
+- The app's own wrong-PIN wait time is stored unencrypted, so malware running as you could reset it. The TPM's anti-guessing limit can't be reset that way.
+
+## Changes
+
+**17 December 2026**
+- Activity log: its TPM key was shared by every Private Notes vault on the PC, and creating a key replaces one with the same name. A second vault (the test suite was enough) left the app unable to read its log, and it silently stopped logging. Each data folder now has its own log key, and a log whose key is gone starts again.
+- Settings › Change PIN said "6-digit"; PINs are 10 digits.
+- Security audit (see [SECURITY.md](SECURITY.md)): page hidden from UI Automation, private clipboard, 5-minute idle lock, no crash reports, no files can be added to the app folder.
+- Locks after about a minute in the background; only Microsoft-signed DLLs load into the app; the build checks the SHA-512 of the compiler and WebView2 packages it downloads.
+- Activity log is now encrypted with your PIN. A red-team test found the log could be read without the PIN (it leaked the PC name and your unlock/wrong-PIN history, though never note content). The history now needs the PIN; only wrong-PIN attempts made while locked sit in a small file readable without it, and they fold into the main log when you next unlock.
+- `build.ps1 -E2E` makes a test-only build for UI tests (`test\ui.ps1`).
+- WebP/HEIC images aren't decoded on Windows. The app can't build or install the Android APK; the phone needs Private Notes already installed.
