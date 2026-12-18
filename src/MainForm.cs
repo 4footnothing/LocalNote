@@ -96,7 +96,6 @@ namespace LocalNote
             }
             ApplyTitleBar();
             shield.WatchTouch(Handle);
-            Hello.Owner = Handle; // Windows Hello's prompt comes up in front of this window
         }
 
         protected override async void OnLoad(EventArgs e)

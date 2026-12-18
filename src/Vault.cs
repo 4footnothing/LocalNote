@@ -43,10 +43,6 @@ namespace LocalNote
     ///   by an RSA key inside this PC's TPM (keyMode 2). The TPM key itself needs an authorisation value derived
     ///   from the PIN, so every guess has to go through the TPM, which rate-limits and locks out wrong guesses.
     /// So the file is useless on any other PC, and on this PC it still needs the PIN.
-    /// - Optional (keyMode 3, Windows only): Windows Hello as a second factor. The PIN-layer key is mixed with a random
-    ///   secret that only a Windows Hello key releases, after Windows' own prompt; a recovery code also releases it,
-    ///   so a reset Windows Hello can't lock the notes away. The PIN is still checked by the TPM first.
-    ///   wrapped = tpmLen(2) | TPM blob | nameLen(1) | Hello key name | ctLen(2) | Hello-encrypted secret | recSalt(16) | recIv(12) | recovery-encrypted secret
     /// </summary>
     sealed class Vault
     {
@@ -58,9 +54,7 @@ namespace LocalNote
         const int ARGON_T = 3, ARGON_M_KIB = 65536, ARGON_P = 4;
         const int FREE_ATTEMPTS = 5;
         const long BASE_LOCKOUT_MS = 30000L, MAX_LOCKOUT_MS = 15 * 60000L;
-        public const int MODE_PIN_ONLY = 0, MODE_TPM = 2, MODE_TPM_HELLO = 3;
-        /// <summary>Windows Hello. Replaced by a fake in the tests.</summary>
-        internal ISecondFactor Second = new Hello();
+        public const int MODE_PIN_ONLY = 0, MODE_TPM = 2;
         public static readonly Kdf ARGON = new Kdf(KDF_ARGON2ID, ARGON_T, ARGON_M_KIB, ARGON_P, PIN_LENGTH);
 
         readonly IHost host;
@@ -73,13 +67,11 @@ namespace LocalNote
 
         // Held only while unlocked.
         byte[] dataKey, header;
-        byte[] helloSecret; // keyMode 3: lets a PIN change or check run without another Windows Hello prompt
         volatile string pendingImport;
         Exporter.Output pendingExport;
 
         sealed class Parsed { public byte[] Header, Salt, Wrapped, Iv, Body; public int Mode; public Kdf Kdf; }
         sealed class Wrapped { public int Mode; public byte[] Blob; }
-        sealed class HelloPart { public string Name; public byte[] Ct, RecSalt, RecIv, RecCt; }
         sealed class WrongPinException : Exception { }
         sealed class KeystoreException : Exception { public readonly string Code; public KeystoreException(string code) { Code = code; } }
 
@@ -158,8 +150,8 @@ namespace LocalNote
         bool LockNow()
         {
             bool was = dataKey != null;
-            Bytes.Wipe(dataKey); Bytes.Wipe(helloSecret);
-            dataKey = null; header = null; helloSecret = null;
+            Bytes.Wipe(dataKey);
+            dataKey = null; header = null;
             DeleteTransferFiles();
             host.SetTransferMode(false);
             return was;
@@ -177,10 +169,10 @@ namespace LocalNote
             {
                 case "status":
                     {
-                        int pinLength = PIN_LENGTH; bool legacy = false, hello = false;
-                        if (File.Exists(file)) { try { var hp = Parse(File.ReadAllBytes(file)); pinLength = hp.Kdf.PinLength; legacy = hp.Kdf.Legacy; hello = hp.Mode == MODE_TPM_HELLO; } catch { } }
+                        int pinLength = PIN_LENGTH; bool legacy = false;
+                        if (File.Exists(file)) { try { var hp = Parse(File.ReadAllBytes(file)); pinLength = hp.Kdf.PinLength; legacy = hp.Kdf.Legacy; } catch { } }
                         return JObj.Ok().Put("setup", File.Exists(file)).Put("wait", WaitSeconds()).Put("unlocked", dataKey != null)
-                            .Put("pinLength", pinLength).Put("legacy", legacy).Put("newPinLength", PIN_LENGTH).Put("hello", hello);
+                            .Put("pinLength", pinLength).Put("legacy", legacy).Put("newPinLength", PIN_LENGTH);
                     }
                 case "setup":
                     {
@@ -203,8 +195,6 @@ namespace LocalNote
                         return ChangePin(Json.Str(a, "old"), Json.Str(a, "pin"));
                     }
                 case "upgradePin": return UpgradePin(arg);
-                case "enableHello": return EnableHello(arg);
-                case "disableHello": return DisableHello(arg);
                 case "prepareTransfer": return PrepareTransfer(arg);
                 case "usbSend":
                     {
@@ -245,8 +235,7 @@ namespace LocalNote
                         foreach (var f in ImageFiles()) { imgBytes += new FileInfo(f).Length; imgCount++; }
                         Kdf cur = null;
                         try { if (header != null) cur = Parse(File.ReadAllBytes(file)).Kdf; } catch { }
-                        return JObj.Ok().Put("bytes", File.Exists(file) ? new FileInfo(file).Length : 0).Put("hardware", header != null && (header[5] == MODE_TPM || header[5] == MODE_TPM_HELLO))
-                            .Put("hello", header != null && header[5] == MODE_TPM_HELLO).Put("helloAvailable", Second.Available)
+                        return JObj.Ok().Put("bytes", File.Exists(file) ? new FileInfo(file).Length : 0).Put("hardware", header != null && header[5] == MODE_TPM)
                             .Put("kdf", cur == null ? "" : cur.Type == KDF_ARGON2ID ? "Argon2id" : "PBKDF2")
                             .Put("imgBytes", imgBytes).Put("imgCount", imgCount).Put("device", Device());
                     }
@@ -342,37 +331,29 @@ namespace LocalNote
         void Create(string pin, byte[] plain, byte[] givenKey, string logEvent)
         {
             byte[] key = givenKey != null ? (byte[])givenKey.Clone() : Rand.Bytes(32);
-            string oldTpmKey = null, oldHelloKey = null;
-            try { if (File.Exists(file)) { var old = Parse(File.ReadAllBytes(file)); oldTpmKey = TpmKeyName(old); oldHelloKey = HelloKeyName(old); } } catch { }
+            string oldTpmKey = null;
+            try { if (File.Exists(file)) oldTpmKey = TpmKeyName(Parse(File.ReadAllBytes(file))); } catch { }
             LockNow();
             byte[] salt = Rand.Bytes(16);
-            Wrapped w = Wrap(pin, salt, ARGON, key, null, null);
+            Wrapped w = Wrap(pin, salt, ARGON, key);
             dataKey = key;
             header = BuildHeader(salt, ARGON, w);
             WriteBody(plain);
             if (oldTpmKey != null) TryDeleteTpmKey(oldTpmKey);
-            if (oldHelloKey != null) TryDeleteHelloKey(oldHelloKey);
             ResetFailures();
             if (logEvent != null) Log(logEvent);
         }
 
-        /// <summary>
-        /// Opens the data key with the PIN. Throws WrongPinException or KeystoreException.
-        /// keyMode 3 also needs the Windows Hello secret: the one already known (unlocked), else from the recovery
-        /// code, else from Windows Hello (its prompt). pinOnly: stop once the TPM has accepted the PIN (returns null).
-        /// </summary>
-        byte[] Open(string pin, Parsed p) { byte[] h; return Open(pin, p, null, null, false, out h); }
-
-        byte[] Open(string pin, Parsed p, byte[] knownHello, string recovery, bool pinOnly, out byte[] hello)
+        /// <summary>Opens the data key with the PIN. Throws WrongPinException or KeystoreException.</summary>
+        byte[] Open(string pin, Parsed p)
         {
-            hello = null;
             byte[] pinKey = Derive(pin, p.Salt, p.Kdf);
             try
             {
                 byte[] inner;
-                if (p.Mode == MODE_TPM || p.Mode == MODE_TPM_HELLO)
+                if (p.Mode == MODE_TPM)
                 {
-                    string name; byte[] rsa; SplitTpmBlob(TpmPart(p), out name, out rsa);
+                    string name; byte[] rsa; SplitTpmBlob(p.Wrapped, out name, out rsa);
                     try { inner = Tpm.Decrypt(name, TpmAuth(pinKey), rsa); }
                     catch (Tpm.TpmException e)
                     {
@@ -382,57 +363,27 @@ namespace LocalNote
                 }
                 else if (p.Mode == MODE_PIN_ONLY) inner = p.Wrapped;
                 else throw new KeystoreException("keystore"); // e.g. an Android-keystore vault copied over by hand
-                if (p.Mode == MODE_TPM_HELLO)
-                {
-                    if (pinOnly) return null; // the TPM accepted the PIN-derived authorisation: the PIN is right
-                    HelloPart hp = HelloOf(p);
-                    byte[] h = knownHello != null ? (byte[])knownHello.Clone() : recovery != null ? Recover(recovery, hp) : FromHello(hp);
-                    byte[] k = InnerKey(pinKey, h);
-                    try { byte[] key = AesGcm.Decrypt(k, Bytes.Slice(inner, 0, 12), MAGIC, inner, 12); hello = h; return key; }
-                    catch (AesGcm.TagMismatch) { Bytes.Wipe(h); throw new KeystoreException("hello_failed"); } // the PIN was right (the TPM said so)
-                    finally { Bytes.Wipe(k); }
-                }
                 try { return AesGcm.Decrypt(pinKey, Bytes.Slice(inner, 0, 12), MAGIC, inner, 12); }
                 catch (AesGcm.TagMismatch) { throw new WrongPinException(); }
             }
             finally { Bytes.Wipe(pinKey); }
         }
 
-        byte[] FromHello(HelloPart hp)
+        JObj Unlock(string pin)
         {
-            try { return Second.Decrypt(hp.Name, hp.Ct); }
-            catch (Hello.HelloException e) { throw new KeystoreException(e.Cancelled ? "hello_cancelled" : e.Missing ? "hello_missing" : "hello_failed"); }
-        }
-
-        static byte[] Recover(string code, HelloPart hp)
-        {
-            string c = NormalizeCode(code);
-            if (c == null) throw new KeystoreException("bad_recovery");
-            byte[] rk = Derive(c, hp.RecSalt, ARGON);
-            try { return AesGcm.Decrypt(rk, hp.RecIv, MAGIC, hp.RecCt); }
-            catch (AesGcm.TagMismatch) { throw new KeystoreException("bad_recovery"); }
-            finally { Bytes.Wipe(rk); }
-        }
-
-        /// <summary>arg: the PIN, or {"pin":…, "recovery":…} to use the recovery code instead of Windows Hello.</summary>
-        JObj Unlock(string arg)
-        {
-            string pin = arg, recovery = null;
-            if (arg.StartsWith("{")) { var a = Json.Obj(arg); pin = Json.Str(a, "pin"); recovery = Json.Str(a, "recovery", null); }
             if (!ValidPin(pin)) return JObj.Err("bad_pin");
             if (!File.Exists(file)) return JObj.Err("no_vault");
             long wait = WaitSeconds();
             if (wait > 0) return JObj.Err("locked_out").Put("wait", wait);
             Parsed p = Parse(File.ReadAllBytes(file));
             if (pin.Length != p.Kdf.PinLength) return JObj.Err("bad_pin");
-            byte[] key, hello;
-            try { key = Open(pin, p, null, recovery, false, out hello); }
+            byte[] key;
+            try { key = Open(pin, p); }
             catch (WrongPinException) { return Failure(); }
-            catch (KeystoreException e) { if (e.Code.StartsWith("hello_") || e.Code == "bad_recovery") ResetFailures(); return JObj.Err(e.Code); } // the TPM accepted the PIN
+            catch (KeystoreException e) { return JObj.Err(e.Code); }
             byte[] plain = DecryptBody(key, p);
             LockNow();
-            dataKey = key; header = p.Header; helloSecret = hello;
-            if (recovery != null) Log("Unlocked with the recovery code");
+            dataKey = key; header = p.Header;
             ResetFailures();
             Log("Unlocked");
             host.Unlocked();
@@ -447,8 +398,7 @@ namespace LocalNote
             if (wait > 0) return JObj.Err("locked_out").Put("wait", wait);
             Parsed p = Parse(File.ReadAllBytes(file));
             if (pin.Length != p.Kdf.PinLength) return Failure();
-            byte[] unused;
-            try { Bytes.Wipe(Open(pin, p, null, null, true, out unused)); } // deleting or moving the app reveals nothing: the PIN alone will do
+            try { Bytes.Wipe(Open(pin, p)); }
             catch (WrongPinException) { return Failure(); }
             catch (KeystoreException e) { return JObj.Err(e.Code); }
             ResetFailures();
@@ -465,10 +415,9 @@ namespace LocalNote
             if (pin.Length != p.Kdf.PinLength) return Failure();
             try
             {
-                byte[] h;
-                byte[] k = Open(pin, p, helloSecret, null, false, out h); // checked against the key in use: a swapped vault file with a PIN of its own fails
+                byte[] k = Open(pin, p);
                 bool same = Bytes.Equal(k, dataKey);
-                Bytes.Wipe(k); Bytes.Wipe(h);
+                Bytes.Wipe(k);
                 if (!same) return Failure();
             }
             catch (WrongPinException) { return Failure(); }
@@ -499,108 +448,17 @@ namespace LocalNote
             return JObj.Ok();
         }
 
-        /// <summary>Re-locks the current data key with a new PIN and a new TPM key (keeping Windows Hello as it is), then deletes the old TPM key.</summary>
+        /// <summary>Re-locks the current data key with a new PIN and a new TPM key, then deletes the old TPM key.</summary>
         void Rewrap(string newPin)
         {
             Parsed p = Parse(File.ReadAllBytes(file));
-            Rewrap(newPin, p, p.Mode == MODE_TPM_HELLO ? helloSecret : null, p.Mode == MODE_TPM_HELLO ? HelloOf(p) : null);
-        }
-
-        void Rewrap(string pin, Parsed p, byte[] hello, HelloPart hp)
-        {
-            if (hp != null && hello == null) throw new KeystoreException("hello_failed");
             byte[] plain = DecryptBody(dataKey, p);
             byte[] salt = Rand.Bytes(16);
-            header = BuildHeader(salt, ARGON, Wrap(pin, salt, ARGON, dataKey, hello, hp));
+            header = BuildHeader(salt, ARGON, Wrap(newPin, salt, ARGON, dataKey));
             WriteBody(plain);
             Bytes.Wipe(plain);
             string old = TpmKeyName(p);
             if (old != null) TryDeleteTpmKey(old);
-        }
-
-        /// <summary>Turns on Windows Hello as a second factor. Returns the recovery code, shown once.</summary>
-        JObj EnableHello(string pin)
-        {
-            if (dataKey == null) return JObj.Err("locked");
-            var v = Verify(pin);
-            if (!v.IsOk) return v;
-            Parsed p = Parse(File.ReadAllBytes(file));
-            if (p.Mode == MODE_TPM_HELLO) return JObj.Err("already");
-            if (p.Mode != MODE_TPM) return JObj.Err("no_tpm"); // shortcut: PIN-only vaults (no TPM) can't add it; their PIN check is the tag, which a second secret would blur
-            if (!Second.Available) return JObj.Err("hello_unavailable");
-            string name;
-            try { name = Second.Create(); }
-            catch (Hello.HelloException e) { return JObj.Err(e.Cancelled ? "hello_cancelled" : "hello_failed"); }
-            byte[] h = Rand.Bytes(32), oldHeader = header;
-            string code = NewCode();
-            try
-            {
-                var hp = new HelloPart { Name = name, Ct = Second.Encrypt(name, h), RecSalt = Rand.Bytes(16), RecIv = Rand.Bytes(12) };
-                byte[] rk = Derive(NormalizeCode(code), hp.RecSalt, ARGON);
-                try { hp.RecCt = AesGcm.Encrypt(rk, hp.RecIv, MAGIC, h); } finally { Bytes.Wipe(rk); }
-                // Proves the new key really opens the secret before the vault depends on it (a prompt, the second of two).
-                byte[] back = Second.Decrypt(name, hp.Ct);
-                bool same = Bytes.Equal(back, h); Bytes.Wipe(back);
-                if (!same) throw new KeystoreException("hello_failed");
-                Rewrap(pin, p, h, hp); // the commit: an atomic replace of vault.bin
-            }
-            catch (Exception e)
-            {
-                bool committed = false;
-                try { committed = HelloKeyName(Parse(File.ReadAllBytes(file))) == name; } catch { }
-                if (committed) { helloSecret = h; Log("Windows Hello turned on"); return JObj.Ok().Put("code", code); } // the code must be shown: the vault depends on it now
-                // vault.bin wasn't replaced, so it still opens with the PIN alone: put the old header back (the next save writes it) and drop the new key
-                header = oldHeader;
-                Bytes.Wipe(h);
-                TryDeleteHelloKey(name);
-                var he = e as Hello.HelloException;
-                if (he != null) return JObj.Err(he.Cancelled ? "hello_cancelled" : "hello_failed");
-                throw;
-            }
-            helloSecret = h;
-            Log("Windows Hello turned on");
-            return JObj.Ok().Put("code", code);
-        }
-
-        JObj DisableHello(string pin)
-        {
-            if (dataKey == null) return JObj.Err("locked");
-            var v = Verify(pin);
-            if (!v.IsOk) return v;
-            Parsed p = Parse(File.ReadAllBytes(file));
-            if (p.Mode != MODE_TPM_HELLO) return JObj.Err("not_on");
-            string name = HelloKeyName(p);
-            Rewrap(pin, p, null, null);
-            Bytes.Wipe(helloSecret); helloSecret = null;
-            TryDeleteHelloKey(name);
-            Log("Windows Hello turned off");
-            return JObj.Ok();
-        }
-
-        // ---------------------------------------------------------------- recovery code: 25 characters (125 bits), Crockford base32
-
-        const string CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
-        static string NewCode()
-        {
-            byte[] r = Rand.Bytes(25);
-            var sb = new StringBuilder();
-            for (int i = 0; i < 25; i++) { if (i > 0 && i % 5 == 0) sb.Append('-'); sb.Append(CODE_ALPHABET[r[i] & 31]); }
-            return sb.ToString();
-        }
-
-        /// <summary>The code as typed, in canonical form (case, dashes, spaces and look-alikes don't matter), or null if it can't be one.</summary>
-        internal static string NormalizeCode(string code)
-        {
-            if (code == null) return null;
-            var sb = new StringBuilder();
-            foreach (char ch in code.ToUpperInvariant())
-            {
-                char c = ch == 'O' ? '0' : ch == 'I' || ch == 'L' ? '1' : ch;
-                if (CODE_ALPHABET.IndexOf(c) >= 0) sb.Append(c);
-                else if (c != '-' && c != ' ') return null;
-            }
-            return sb.Length == 25 ? sb.ToString() : null;
         }
 
         // ---------------------------------------------------------------- transfer to another device
@@ -752,8 +610,8 @@ namespace LocalNote
         /// <summary>Deletes every note, image, the log and the TPM keys. Used by Erase and by deleting the app.</summary>
         public void Erase()
         {
-            string tpmKey = null, helloKey = null;
-            try { if (File.Exists(file)) { var p = Parse(File.ReadAllBytes(file)); tpmKey = TpmKeyName(p); helloKey = HelloKeyName(p); } } catch { }
+            string tpmKey = null;
+            try { if (File.Exists(file)) tpmKey = TpmKeyName(Parse(File.ReadAllBytes(file))); } catch { }
             LockNow();
             pendingImport = null; pendingExport = null;
             Log("All notes erased");
@@ -764,7 +622,6 @@ namespace LocalNote
                 try { File.Delete(tmp); } catch { }
             });
             if (tpmKey != null) TryDeleteTpmKey(tpmKey);
-            if (helloKey != null) TryDeleteHelloKey(helloKey);
             ResetFailures();
         }
 
@@ -818,26 +675,14 @@ namespace LocalNote
             using (var h = new HMACSHA256(pinKey)) return Rand.Hex(h.ComputeHash(Encoding.ASCII.GetBytes("LocalNote TPM authorisation v1")));
         }
 
-        /// <summary>The PIN-layer key, mixed with the Windows Hello secret when there is one.</summary>
-        static byte[] InnerKey(byte[] pinKey, byte[] hello)
-        {
-            using (var m = new HMACSHA256(pinKey)) return m.ComputeHash(Bytes.Concat(Encoding.ASCII.GetBytes("LocalNote Windows Hello v1"), hello));
-        }
-
-        /// <summary>hello and hp: keyMode 3 (Windows Hello); both null for keyMode 2.</summary>
-        Wrapped Wrap(string pin, byte[] salt, Kdf kdf, byte[] key, byte[] hello, HelloPart hp)
+        Wrapped Wrap(string pin, byte[] salt, Kdf kdf, byte[] key)
         {
             byte[] pinKey = Derive(pin, salt, kdf);
-            byte[] k = hello != null ? InnerKey(pinKey, hello) : (byte[])pinKey.Clone();
             try
             {
                 byte[] iv = Rand.Bytes(12);
-                byte[] inner = Bytes.Concat(iv, AesGcm.Encrypt(k, iv, MAGIC, key));
-                if (!Tpm.Available())
-                {
-                    if (hello != null) throw new KeystoreException("keystore"); // never drop to PIN-only with Windows Hello on
-                    return new Wrapped { Mode = MODE_PIN_ONLY, Blob = inner }; // PC without a TPM: PIN layer only (shown in Settings)
-                }
+                byte[] inner = Bytes.Concat(iv, AesGcm.Encrypt(pinKey, iv, MAGIC, key));
+                if (!Tpm.Available()) return new Wrapped { Mode = MODE_PIN_ONLY, Blob = inner }; // PC without a TPM: PIN layer only (shown in Settings)
                 // With a TPM present, never fall back silently: a TPM time-out must not quietly weaken the vault.
                 string name = "LocalNote-vault-" + Rand.Hex(Rand.Bytes(8));
                 try
@@ -845,9 +690,7 @@ namespace LocalNote
                     Tpm.Create(name, TpmAuth(pinKey));
                     byte[] rsa = Tpm.Encrypt(name, inner);
                     byte[] n = Encoding.ASCII.GetBytes(name);
-                    byte[] tpm = Bytes.Concat(new[] { (byte)n.Length }, n, rsa);
-                    if (hp == null) return new Wrapped { Mode = MODE_TPM, Blob = tpm };
-                    return new Wrapped { Mode = MODE_TPM_HELLO, Blob = JoinHello(tpm, hp) };
+                    return new Wrapped { Mode = MODE_TPM, Blob = Bytes.Concat(new[] { (byte)n.Length }, n, rsa) };
                 }
                 catch (Tpm.TpmException e)
                 {
@@ -855,41 +698,8 @@ namespace LocalNote
                     throw new KeystoreException(e.LockedOut ? "tpm_locked" : "keystore");
                 }
             }
-            finally { Bytes.Wipe(pinKey); Bytes.Wipe(k); }
+            finally { Bytes.Wipe(pinKey); }
         }
-
-        static byte[] JoinHello(byte[] tpm, HelloPart hp)
-        {
-            var o = new MemoryStream();
-            Bytes.PutShort(o, tpm.Length); o.Write(tpm, 0, tpm.Length);
-            byte[] n = Encoding.UTF8.GetBytes(hp.Name);
-            o.WriteByte((byte)n.Length); o.Write(n, 0, n.Length);
-            Bytes.PutShort(o, hp.Ct.Length); o.Write(hp.Ct, 0, hp.Ct.Length);
-            o.Write(hp.RecSalt, 0, 16); o.Write(hp.RecIv, 0, 12); o.Write(hp.RecCt, 0, hp.RecCt.Length);
-            return o.ToArray();
-        }
-
-        static int Short(byte[] b, int pos) { return (b[pos] << 8) | b[pos + 1]; }
-
-        /// <summary>The TPM blob (name + RSA), on its own in keyMode 2 and first in keyMode 3.</summary>
-        static byte[] TpmPart(Parsed p) { return p.Mode == MODE_TPM_HELLO ? Bytes.Slice(p.Wrapped, 2, Short(p.Wrapped, 0)) : p.Wrapped; }
-
-        static HelloPart HelloOf(Parsed p)
-        {
-            byte[] w = p.Wrapped;
-            int pos = 2 + Short(w, 0);
-            int nl = w[pos++]; string name = Encoding.UTF8.GetString(w, pos, nl); pos += nl;
-            int cl = Short(w, pos); pos += 2;
-            var hp = new HelloPart { Name = name, Ct = Bytes.Slice(w, pos, cl) }; pos += cl;
-            hp.RecSalt = Bytes.Slice(w, pos, 16); hp.RecIv = Bytes.Slice(w, pos + 16, 12); pos += 28;
-            if (w.Length - pos < 17) throw new IOException("bad header");
-            hp.RecCt = Bytes.Slice(w, pos, w.Length - pos);
-            return hp;
-        }
-
-        static string HelloKeyName(Parsed p) { return p.Mode == MODE_TPM_HELLO ? HelloOf(p).Name : null; }
-
-        void TryDeleteHelloKey(string name) { try { Second.Delete(name); } catch { } }
 
         static void SplitTpmBlob(byte[] blob, out string name, out byte[] rsa)
         {
@@ -900,8 +710,8 @@ namespace LocalNote
 
         static string TpmKeyName(Parsed p)
         {
-            if (p.Mode != MODE_TPM && p.Mode != MODE_TPM_HELLO) return null;
-            string name; byte[] rsa; SplitTpmBlob(TpmPart(p), out name, out rsa);
+            if (p.Mode != MODE_TPM) return null;
+            string name; byte[] rsa; SplitTpmBlob(p.Wrapped, out name, out rsa);
             return name;
         }
 
