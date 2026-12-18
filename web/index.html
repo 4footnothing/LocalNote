@@ -747,6 +747,7 @@ function authError(r) {
   if (r.error === 'copy') return { error: 'This copy of the app has no notes.' };
   if (r.error === 'locked') { setTimeout(() => startUnlock(0), 0); return { error: 'Locked.' }; }
   if (r.error === 'bad_pin') return { error: 'That PIN has the wrong number of digits.' };
+  if (r.error === 'intruder') return { error: 'Another program has access to LocalNote\'s memory, so PIN entry is paused. Close it, or restart the PC.' };
   return { error: 'Something went wrong. Try again.' };
 }
 

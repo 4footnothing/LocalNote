@@ -36,8 +36,8 @@ function Enter-Pin {
 }
 
 # Points the helpers at the running test install (its process changes each time the app locks and restarts). Returns $true if found.
-function Find-App([string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
-  for ($i = 0; $i -lt 40; $i++) { $a = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { [PnWin]::ImagePath($_.Id) -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1; if ($a) { Use-App $a.Id; return $true }; Start-Sleep -Milliseconds 500 }
+function Find-App([string]$Dir = "$env:USERPROFILE\PN-e2e-test", [string]$Exe = "$Dir\LocalNote\LocalNote.exe") {
+  for ($i = 0; $i -lt 40; $i++) { $a = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and [PnWin]::ImagePath($_.Id) -eq $Exe } | Select-Object -First 1; if ($a) { Use-App $a.Id; return $true }; Start-Sleep -Milliseconds 500 }
   $false
 }
 
@@ -45,8 +45,11 @@ function Find-App([string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
 function Install-App([string]$Exe = "$PSScriptRoot\..\out\e2e\LocalNote.exe", [string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
   if (-not (Test-Path $Exe)) { "  no test build at $Exe (run .\build.ps1 -E2E)" | Out-Host; return $false }
   New-Item -ItemType Directory -Force $Dir | Out-Null; Copy-Item $Exe $Dir -Force
-  $p = Start-Process "$Dir\LocalNote.exe" -WorkingDirectory $Dir -PassThru
-  Use-App $p.Id; Start-Sleep 2; Press-Native 'OK' # "LocalNote needs a folder of its own"
+  Start-Process "$Dir\LocalNote.exe" -WorkingDirectory $Dir
+  # found by path: LocalNote starts itself again when its launcher keeps a handle to it (Watchdog)
+  $ok = $false # "LocalNote needs a folder of its own": press OK once the box is up
+  for ($i = 0; $i -lt 20 -and -not $ok; $i++) { Start-Sleep -Milliseconds 500; if (Find-App -Exe "$Dir\LocalNote.exe") { try { Press-Native 'OK'; $ok = $true } catch { } } }
+  if (-not $ok) { "  test build didn't start" | Out-Host; return $false }
   $app = $null; for ($i = 0; $i -lt 40 -and -not $app; $i++) { Start-Sleep -Milliseconds 500; $app = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { [PnWin]::ImagePath($_.Id) -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1 }
   if (-not $app) { "  installed copy didn't start" | Out-Host; return $false }
   Use-App $app.Id

@@ -15,8 +15,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("LocalNote")]
 #endif
 [assembly: AssemblyProduct("LocalNote")]
-[assembly: AssemblyVersion("0.4.0.0")]
-[assembly: AssemblyFileVersion("0.4.0.0")]
+[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyFileVersion("0.5.0.0")]
 
 namespace LocalNote
 {
@@ -57,7 +57,7 @@ namespace LocalNote
         [MethodImpl(MethodImplOptions.NoInlining)]
         static int Run(string[] args)
         {
-            string[] approve = null, relaunch = null;
+            string[] approve = null, relaunch = null; string intruder = null; bool fresh = false;
             var files = new List<string>();
             for (int i = 0; i < args.Length; i++)
             {
@@ -69,12 +69,22 @@ namespace LocalNote
                     try { using (var p = Process.GetProcessById(int.Parse(args[i + 1]))) p.WaitForExit(30000); } catch { }
                     i += 4;
                 }
+                else if (args[i] == "--intruder" && i + 1 < args.Length) intruder = args[++i];
+                else if (args[i] == "--fresh" && i + 1 < args.Length) { fresh = true; try { using (var p = Process.GetProcessById(int.Parse(args[++i]))) p.WaitForExit(30000); } catch { } } // its handle goes with it
                 else if (args[i] == "--cleanup" && i + 2 < args.Length)
                 {
                     int pid = int.Parse(args[i + 1]); string old = args[i + 2]; i += 2;
                     AppGuard.Cleanup(pid, old); // waits for the old instance to exit, so it no longer holds the single-instance mutex
                 }
                 else if (File.Exists(args[i])) files.Add(Path.GetFullPath(args[i]));
+            }
+
+            // Something outside the app holds a handle to this process with memory rights. Usually the program that started it
+            // (CreateProcess hands over a full handle, before the shield): start again from here, so that handle points at a
+            // process that has gone. If it's still there in the new one, the watchdog in MainForm pauses PIN entry.
+            if (approve == null && relaunch == null && !fresh && Watchdog.CheckSelf() != null)
+            {
+                try { Process.Start(new ProcessStartInfo(AppGuard.ExePath, "--fresh " + Process.GetCurrentProcess().Id + " " + string.Join(" ", files.Select(f => "\"" + f + "\""))) { UseShellExecute = false }); return 0; } catch { }
             }
 
             if (!PrepareWebView()) return 2;
@@ -100,6 +110,7 @@ namespace LocalNote
                 AppGuard.ExcludeFromCrashReports();
                 var form = new MainForm(launch, null, launch == AppGuard.Launch.Copy ? null : files);
                 if (relaunch != null) form.Restore(relaunch[0], relaunch[1], relaunch[2] == "1");
+                form.Alert = intruder;
                 var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEvent);
                 new Thread(() => { quit.WaitOne(); try { form.BeginInvoke((Action)(() => form.Close())); } catch { } }) { IsBackground = true }.Start();
                 Application.Run(form);

@@ -71,6 +71,22 @@ namespace LocalNote
         /// </summary>
         public long? PhysicalIdleMs { get { return hook == IntPtr.Zero || mouseHook == IntPtr.Zero ? (long?)null : (uint)(Environment.TickCount - lastPhysical); } }
 
+        [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] d, int n, int size);
+        [StructLayout(LayoutKind.Sequential)] struct RAWINPUTDEVICE { public ushort page, usage; public int flags; public IntPtr target; }
+
+        /// <summary>
+        /// Touch screens and pens count as physical input too (Chromium takes them as pointer input, which the mouse hook never
+        /// sees). Raw input reports only real digitizers: touch injected by a program (InjectTouchInput) doesn't come this way.
+        /// The window then gets WM_INPUT, also in the background (INPUTSINK), and passes it to RawInput.
+        /// </summary>
+        public void WatchTouch(IntPtr hwnd)
+        {
+            var d = new[] { new RAWINPUTDEVICE { page = 0x0D, usage = 0x04 /* touch screen */, flags = 0x100, target = hwnd }, new RAWINPUTDEVICE { page = 0x0D, usage = 0x02 /* pen */, flags = 0x100, target = hwnd } };
+            RegisterRawInputDevices(d, d.Length, Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+        }
+
+        public void RawInput() { if (OursInFront()) lastPhysical = Environment.TickCount; }
+
         static bool OursInFront() { int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid == MyPid; }
 
         IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)

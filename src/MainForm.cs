@@ -58,7 +58,7 @@ namespace LocalNote
             StartPosition = FormStartPosition.CenterScreen;
             if (approve != null) { Size = new Size(460, 720); TopMost = true; }
             vault = new Vault(this, AppGuard.DataDir, AppGuard.CacheDir);
-            shield = new SecureInput(() => IsHandleCreated ? Handle : IntPtr.Zero, s => Notify("__secureKey", s));
+            shield = new SecureInput(() => IsHandleCreated ? Handle : IntPtr.Zero, s => { if (Watchdog.Intruder == null) Notify("__secureKey", s); }); // keep PIN digits out of reach of an intruder
             Controls.Add(web);
             ApplyBackground();
             reinstall.Tick += (s, e) => { if (ContainsFocus) shield.Install(); };
@@ -95,6 +95,7 @@ namespace LocalNote
                 Environment.Exit(3);
             }
             ApplyTitleBar();
+            shield.WatchTouch(Handle);
         }
 
         protected override async void OnLoad(EventArgs e)
@@ -251,6 +252,7 @@ namespace LocalNote
                     {
                         string method = Json.Str(m, "method");
                         if ((method == "export" || method == "printPdf") && !PhysicalRecently()) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"internal\"}"); return; }
+                        if ((method == "unlock" || method == "setup" || method == "verify" || method == "changePin" || method == "prepareTransfer") && Watchdog.Intruder != null) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"intruder\"}"); return; }
                     }
                     if (launch == AppGuard.Launch.Copy) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"copy\"}"); return; }
                     vault.Call(Json.Str(m, "id"), Json.Str(m, "method"), Json.Str(m, "arg", ""));
@@ -440,6 +442,29 @@ namespace LocalNote
         /// </summary>
         public void Relocked() { Ui(Relaunch); }
 
+        /// <summary>Set by Program when the previous window locked because of an intruder: shown once this one is up.</summary>
+        public string Alert;
+
+        void OnIntruder(string name)
+        {
+            if (vault.Unlocked) { Alert = name; vault.LockAsync(); return; } // Relaunch frees the memory first, the new window tells you
+            Warn(name);
+        }
+
+        void Warn(string name)
+        {
+            MessageBox.Show(this, name + " has access to LocalNote's memory: it opened LocalNote's processes with rights to read or change them. Only administrators can do that once LocalNote is running, or a program that started LocalNote itself.\n\nLocalNote locked and pauses PIN entry while that access lasts. If you don't know this program, it may be malware: don't enter your PIN, and scan the PC.", "LocalNote - another program is watching", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (Alert != null) { string a = Alert; Alert = null; BeginInvoke((Action)(() => Warn(a))); }
+            // Started once the window exists, so its warning can show. Not for the Explorer add-in's PIN check: Explorer started
+            // that one and holds its handle while it waits for the answer.
+            if (approve == null) { Watchdog.Found += n => Ui(() => OnIntruder(n)); Watchdog.Start(); }
+        }
+
         void Relaunch()
         {
             if (closingForReal || approve != null || IsDisposed) return;
@@ -447,7 +472,7 @@ namespace LocalNote
             int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid);
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             string state = WindowState == FormWindowState.Minimized ? "min" : WindowState == FormWindowState.Maximized ? "max" : "normal";
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppGuard.ExePath, "--relaunch " + MyPid + " " + state + " " + b.X + "," + b.Y + "," + b.Width + "," + b.Height + " " + (pid == MyPid ? "1" : "0")) { UseShellExecute = false }); }
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppGuard.ExePath, "--relaunch " + MyPid + " " + state + " " + b.X + "," + b.Y + "," + b.Width + "," + b.Height + " " + (pid == MyPid ? "1" : "0") + (Alert != null ? " --intruder \"" + Alert + "\"" : "")) { UseShellExecute = false }); }
             catch { return; } // stay open (locked) rather than vanish
             closingForReal = true; Close();
         }
@@ -530,6 +555,7 @@ namespace LocalNote
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x00FF /* WM_INPUT */) shield.RawInput();
             if (m.Msg == WM_COPYDATA && approve == null)
             {
                 // A second launch (e.g. files dropped on the exe) hands its files to this window.
