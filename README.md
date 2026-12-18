@@ -46,6 +46,7 @@ A copy of the exe never carries notes. Opening a copy says so.
 - **Walking away.** The app locks after 5 minutes without keyboard or mouse input, after about a minute behind another program's window, and also when it's minimised or closed, when Windows locks, and when the PC sleeps.
 - **Code injected into the app.** Only Microsoft-signed DLLs can load into it, and Windows' legacy injection points (global hook DLLs, AppInit_DLLs) are switched off for it. Third-party Explorer add-ons don't show in its file dialogs as a result.
 - **Memory while unlocked.** The app and the WebView2 processes holding your notes refuse to be read, dumped, debugged or injected into by other programs, including ones running as you. Administrators are the exception (see Limits).
+- **Windows Hello (optional).** Settings › Windows Hello: after your PIN, Windows also asks for your face, fingerprint or Windows PIN. Someone who learns your LocalNote PIN still can't open your notes without you confirming. You get a recovery code in case Windows Hello is ever reset. Keep it safe: without Windows Hello or the code, the notes can't be opened.
 - **Watchdog.** If another program gets access to the app's memory (an administrator's tool, or a program that started LocalNote itself), the app locks at once, warns you which program it is, and refuses your PIN until that access is gone. A program that only launched it is shaken off automatically: the app restarts itself.
 - **Fake keystrokes and clicks.** Copying and exporting need real keyboard or mouse input in the app within the last 10 seconds, and only real input counts toward the idle lock. A program sending input can't copy notes out or keep the app open.
 - **Memory after locking.** When the app locks after being unlocked, it restarts itself (the window comes back locked, in the same place), so the PIN and note text aren't left in memory for a program that reads it later.
@@ -57,7 +58,7 @@ A copy of the exe never carries notes. Opening a copy says so.
 
 - An attacker with **admin rights** can't read your notes, but can still **delete** them or change folder permissions. Nothing in user space can stop an admin from destroying files.
 - **Administrators and the kernel.** An administrator (or malware that gets admin) can read the unlocked app's memory, because Windows lets admins bypass process permissions. The watchdog notices most such tools and locks the app, but a quick read between its checks, a system service or a driver can slip past. Kernel-level keyloggers and screen grabbers are out of reach for any normal app too. While the app is locked, nothing secret is left in its memory. Your account is safest as a **standard (non-admin) account**: then malware can't get admin without your password.
-- **Fake PIN pads.** Malware running as you can show a lookalike LocalNote window, or swap the exe, and ask for your PIN. No app can prevent that. Be wary if LocalNote asks for your PIN when you didn't open it.
+- **Fake PIN pads.** Malware running as you can show a lookalike LocalNote window, or swap the exe, and ask for your PIN. No app can prevent that. Windows Hello helps (a stolen PIN alone opens nothing), but a fake window can also trigger the real Windows Hello prompt. Be wary if LocalNote asks for your PIN, or Windows Hello asks to confirm, when you didn't open it.
 - `move` in a command prompt within the same drive skips the Explorer add-in. The app then sees it was moved and asks for the PIN before opening.
 - Windows' file dialogs (choose files, save export) aren't hidden from capture. They show file names, not notes.
 - Wrong PINs count toward the TPM anti-guessing limit that **Windows Hello PIN sign-in shares**. After several wrong PINs, both pause for a while.
@@ -68,6 +69,9 @@ A copy of the exe never carries notes. Opening a copy says so.
 ## Changes
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag and a GitHub release.
+
+**0.6.0, 18 December 2026**
+- Windows Hello as an optional second factor, with a recovery code (F31). Off until you turn it on in Settings.
 
 **0.5.0, 18 December 2026**
 - Watchdog (F29): an administrator's tool or a launching program with access to the app's memory makes it lock, warn you and pause PIN entry. Before, they could read the unlocked app unseen.

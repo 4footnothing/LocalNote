@@ -42,6 +42,7 @@ static class Tests
         ImporterHostile();
             ExporterParity();
             VaultLifecycle();
+            HelloFactor();
             Protection();
             Hardening(); // last: the process stays hardened afterwards
         }
@@ -243,9 +244,93 @@ static class Tests
     static string TpmKeyOf(string vaultFile)
     {
         var b = File.ReadAllBytes(vaultFile);
-        if (b[5] != 2) return null;
-        int pos = 4 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 16 + 2;
+        if (b[5] != 2 && b[5] != 3) return null;
+        int pos = 4 + 1 + 1 + 1 + 1 + 4 + 4 + 1 + 16 + 2 + (b[5] == 3 ? 2 : 0);
         return Encoding.ASCII.GetString(b, pos + 1, b[pos]);
+    }
+
+    /// <summary>Stands in for Windows Hello (whose prompt needs a person). Counts prompts; can cancel, lose its keys or return garbage.</summary>
+    sealed class FakeHello : ISecondFactor
+    {
+        public readonly Dictionary<string, byte[]> Keys = new Dictionary<string, byte[]>();
+        public int Prompts, FailCode; public bool Garbage;
+        public bool Available { get { return true; } }
+        public string Create() { Prompts++; if (FailCode != 0) throw new Hello.HelloException("create", FailCode); string n = "fake-" + Rand.Hex(Rand.Bytes(4)); Keys[n] = Rand.Bytes(32); return n; }
+        public byte[] Encrypt(string name, byte[] data) { byte[] iv = Rand.Bytes(12); return Bytes.Concat(iv, AesGcm.Encrypt(Keys[name], iv, new byte[0], data)); }
+        public byte[] Decrypt(string name, byte[] data)
+        {
+            Prompts++;
+            if (FailCode != 0) throw new Hello.HelloException("decrypt", FailCode);
+            if (!Keys.ContainsKey(name)) throw new Hello.HelloException("decrypt", unchecked((int)0x80090016));
+            var r = AesGcm.Decrypt(Keys[name], Bytes.Slice(data, 0, 12), new byte[0], data, 12);
+            if (Garbage) r[0] ^= 1;
+            return r;
+        }
+        public void Delete(string name) { Keys.Remove(name); }
+    }
+
+    static void HelloFactor()
+    {
+        const int CANCELLED = unchecked((int)0x80090036), MISSING = unchecked((int)0x80090016);
+        string dir = Path.Combine(work, "hdata"), cache = Path.Combine(work, "hcache"), vf = Path.Combine(dir, "vault.bin");
+        var h = new FakeHost(); var v = new Vault(h, dir, cache); var fh = new FakeHello(); v.Second = fh;
+        string pin = "1357924680", data = "{\"v\":1,\"notes\":[{\"title\":\"hello ✓\"}]}";
+        Call(v, h, "setup", "{\"pin\":\"" + pin + "\",\"data\":" + Json.Write(data) + "}");
+        string tpm1 = TpmKeyOf(vf);
+
+        // A failed setup (the new key returns the wrong secret) leaves the vault as it was.
+        fh.Garbage = true;
+        var bad = Call(v, h, "enableHello", pin);
+        fh.Garbage = false;
+        Check(!Json.Bool(bad, "ok") && File.ReadAllBytes(vf)[5] == 2 && fh.Keys.Count == 0, "Windows Hello: a setup that can't read its own secret back is undone (vault unchanged, key deleted)");
+        Call(v, h, "lock");
+        Check(Json.Str(Call(v, h, "unlock", pin), "data").Contains("hello ✓"), "Windows Hello: after the failed setup the PIN alone still opens the notes");
+
+        fh.Prompts = 0;
+        var on = Call(v, h, "enableHello", pin);
+        string code = Json.Str(on, "code", "");
+        Check(Json.Bool(on, "ok") && Vault.NormalizeCode(code) != null && File.ReadAllBytes(vf)[5] == 3 && fh.Keys.Count == 1 && fh.Prompts == 2, "Windows Hello: turned on (key made and checked: 2 prompts), recovery code " + code);
+        string tpm2 = TpmKeyOf(vf);
+        Check(tpm2 != tpm1 && TpmKeyExists(tpm2) && !TpmKeyExists(tpm1), "Windows Hello: re-locked under a new TPM key, the old one deleted");
+        Check(Json.Bool(Call(v, h, "status"), "hello") && Json.Bool(Call(v, h, "info"), "hello"), "Windows Hello: reported as on");
+
+        Call(v, h, "lock"); fh.Prompts = 0;
+        var u = Call(v, h, "unlock", pin);
+        Check(Json.Str(u, "data").Contains("hello ✓") && fh.Prompts == 1, "Windows Hello: PIN + one prompt opens the notes");
+
+        Call(v, h, "lock"); fh.FailCode = CANCELLED;
+        var c = Call(v, h, "unlock", pin);
+        Check(Json.Str(c, "error") == "hello_cancelled" && !Json.Bool(Call(v, h, "status"), "unlocked"), "Windows Hello: cancelling the prompt keeps it locked (right PIN alone isn't enough)");
+
+        fh.FailCode = MISSING; // Windows Hello was reset: its keys are gone
+        Check(Json.Str(Call(v, h, "unlock", pin), "error") == "hello_missing", "Windows Hello: a missing key is reported (so the recovery code can be offered)");
+        string wrongCode = (code[0] == '0' ? "1" : "0") + code.Substring(1);
+        Check(Json.Str(Call(v, h, "unlock", "{\"pin\":\"" + pin + "\",\"recovery\":\"" + wrongCode + "\"}"), "error") == "bad_recovery", "Recovery code: a wrong code is refused");
+        Check(Json.Str(Call(v, h, "unlock", "{\"pin\":\"" + pin + "\",\"recovery\":\"x\"}"), "error") == "bad_recovery", "Recovery code: junk is refused");
+        string typed = code.ToLowerInvariant().Replace("-", " ").Replace('0', 'o').Replace('1', 'l');
+        var r = Call(v, h, "unlock", "{\"pin\":\"" + pin + "\",\"recovery\":\"" + typed + "\"}");
+        Check(Json.Str(r, "data").Contains("hello ✓"), "Recovery code: PIN + code opens the notes without Windows Hello (case, spaces, O/0 and l/1 don't matter)");
+
+        fh.Prompts = 0;
+        Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"2468013579\"}"), "ok") && fh.Prompts == 0 && File.ReadAllBytes(vf)[5] == 3, "Windows Hello: changing the PIN keeps it on, without another prompt");
+        pin = "2468013579";
+        Check(Json.Bool(Call(v, h, "prepareTransfer", pin), "ok") && fh.Prompts == 0, "Windows Hello: PIN checks while unlocked need no prompt");
+        Call(v, h, "endTransfer");
+
+        fh.FailCode = 0; Call(v, h, "lock");
+        Check(Json.Str(Call(v, h, "unlock", pin), "data").Contains("hello ✓"), "Windows Hello: the new PIN + prompt opens it");
+        Check(Json.Str(Call(v, h, "unlock", "{\"pin\":\"" + pin + "\",\"recovery\":\"" + code + "\"}"), "data").Contains("hello ✓"), "Recovery code: still works after a PIN change");
+
+        string helloKey = fh.Keys.Keys.First();
+        Check(Json.Bool(Call(v, h, "disableHello", pin), "ok") && File.ReadAllBytes(vf)[5] == 2 && !fh.Keys.ContainsKey(helloKey), "Windows Hello: turned off (vault back to PIN + TPM, Hello key deleted)");
+        Call(v, h, "lock"); fh.Prompts = 0;
+        Check(Json.Str(Call(v, h, "unlock", pin), "data").Contains("hello ✓") && fh.Prompts == 0, "Windows Hello: once off, the PIN alone opens it again");
+
+        Call(v, h, "enableHello", pin);
+        string tpm3 = TpmKeyOf(vf);
+        v.EraseEverything();
+        Check(fh.Keys.Count == 0 && !TpmKeyExists(tpm3) && !TpmKeyExists(v.LogKeyName), "Windows Hello: erasing removes the Hello key and the TPM keys");
+        AppGuard.UnprotectData(dir);
     }
 
     static bool TpmKeyExists(string name) { try { Tpm.Encrypt(name, new byte[8]); return true; } catch (Tpm.TpmException e) { return !e.Missing; } }

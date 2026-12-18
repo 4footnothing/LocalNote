@@ -219,6 +219,7 @@ button.set-row:active{background:var(--hover)}
 .dialog p{margin:0 0 14px; font-size:14px; color:var(--text2); line-height:1.5}
 .dialog input{width:100%; height:40px; border-radius:8px; border:0; box-shadow:inset 0 0 0 1px var(--border2); background:var(--hover); color:var(--text); font:inherit; font-size:15px; padding:0 12px; outline:0; margin-bottom:14px}
 .dialog input:focus{box-shadow:inset 0 0 0 2px var(--accent)}
+.rcode{font:600 19px Consolas,ui-monospace,monospace; letter-spacing:1px; text-align:center; padding:12px 8px; margin:0 0 14px; border-radius:8px; background:var(--hover); color:var(--text); user-select:all}
 .dlg-btns{display:flex; gap:8px; justify-content:flex-end}
 .toast{position:absolute; left:50%; bottom:28px; transform:translateX(-50%); background:#2f2f2f; color:#fff; border-radius:8px; padding:0 6px 0 14px; min-height:44px; display:flex; align-items:center; gap:10px; font-size:14px; z-index:30; box-shadow:0 6px 20px rgba(0,0,0,.25); max-width:calc(100% - 32px); animation:toastIn .2s}
 .toast.noact{padding-right:14px}
@@ -400,6 +401,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
       <div class="label">Security</div>
       <div class="group">
         <button class="set-row" id="changePinRow"><span data-ic="key"></span><div class="set-main"><div class="set-t">Change PIN</div><div class="set-d">Pick a new 10-digit PIN</div></div><span data-ic="chev"></span></button>
+        <button class="set-row" id="helloRow"><span data-ic="shield"></span><div class="set-main"><div class="set-t">Windows Hello</div><div class="set-d" id="helloDesc">After the PIN, also confirm with your face, fingerprint or Windows PIN</div></div><span class="set-v" id="helloState">–</span></button>
         <button class="set-row" id="logRow"><span data-ic="log"></span><div class="set-main"><div class="set-t">Activity log</div><div class="set-d">When the app was opened, and on which device</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="lockNowRow"><span data-ic="lock"></span><div class="set-main"><div class="set-t">Lock now</div><div class="set-d">Also locks by itself whenever you leave the app</div></div></button>
       </div>
@@ -747,6 +749,12 @@ function authError(r) {
   if (r.error === 'copy') return { error: 'This copy of the app has no notes.' };
   if (r.error === 'locked') { setTimeout(() => startUnlock(0), 0); return { error: 'Locked.' }; }
   if (r.error === 'bad_pin') return { error: 'That PIN has the wrong number of digits.' };
+  if (r.error === 'hello_cancelled') return { error: 'Windows Hello wasn\'t confirmed, so LocalNote stays locked.' };
+  if (r.error === 'hello_missing') return { error: 'Windows Hello can\'t find LocalNote\'s key (Windows Hello may have been reset). Use your recovery code.' };
+  if (r.error === 'hello_failed') return { error: 'Windows Hello couldn\'t confirm it\'s you.' };
+  if (r.error === 'hello_unavailable') return { error: 'Windows Hello isn\'t set up on this PC.' };
+  if (r.error === 'no_tpm') return { error: 'Windows Hello needs this PC\'s security chip (TPM), which wasn\'t found.' };
+  if (r.error === 'bad_recovery') return { error: 'That recovery code isn\'t right.' };
   if (r.error === 'intruder') return { error: 'Another program has access to LocalNote\'s memory, so PIN entry is paused. Close it, or restart the PC.' };
   return { error: 'Something went wrong. Try again.' };
 }
@@ -781,22 +789,35 @@ function startUnlock(wait) {
   wipe();
   showScreen('lock');
   lockFoot('forgot');
-  Pad.set({ title: 'Enter PIN', sub: 'LocalNote is locked', onEnter: unlockWith, len: S.pinLength });
+  Pad.set({ title: 'Enter PIN', sub: S.hello ? 'Then confirm with Windows Hello' : 'LocalNote is locked', onEnter: unlockWith, len: S.pinLength });
   if (wait > 0) Pad.lockout(wait); else Pad.clearLockout();
 }
 
 async function unlockWith(pin) {
-  Pad.msg('Unlocking…', false, true);
+  Pad.msg(S.hello ? 'Confirm with Windows Hello…' : 'Unlocking…', false, true);
   const r = await api('unlock', pin);
-  if (r.ok) {
-    let data;
-    try { data = JSON.parse(r.data); } catch (e) { data = null; }
-    if (!data || typeof data !== 'object') { api('lock'); return { error: "Your notes couldn't be read. Nothing was changed." }; }
-    if (r.upgrade) { startUpgrade(data); return; }
-    openVault(data);
-    return;
-  }
-  return authError(r);
+  if (r.ok) return unlocked(r);
+  const err = authError(r);
+  if (/^hello_/.test(r.error)) setTimeout(() => offerRecovery(pin, err.error), 0); // the PIN was right: Windows Hello wasn't
+  return err;
+}
+function unlocked(r) {
+  let data;
+  try { data = JSON.parse(r.data); } catch (e) { data = null; }
+  if (!data || typeof data !== 'object') { api('lock'); return { error: "Your notes couldn't be read. Nothing was changed." }; }
+  if (r.upgrade) { startUpgrade(data); return; }
+  openVault(data);
+}
+/* Windows Hello failed or was reset: PIN + recovery code instead. */
+async function offerRecovery(pin, msg) {
+  const code = await dialog({ title: 'Windows Hello', message: msg + '\n\nTry again with your PIN, or use your recovery code.', confirm: 'Use code', cancel: 'Try again', prompt: { placeholder: 'XXXXX-XXXXX-XXXXX-XXXXX-XXXXX' } });
+  if (!code) return;
+  Pad.busy = true; Pad.msg('Checking the recovery code…', false, true);
+  const r = await api('unlock', { pin, recovery: code });
+  Pad.busy = false;
+  const out = r.ok ? unlocked(r) : authError(r);
+  if (out && out.error) Pad.fail(out.error);
+  else if (r.ok) dialog({ title: 'Opened with the recovery code', message: 'If Windows Hello was reset, turn it off and on again in Settings › Windows Hello. That makes a new key and a new recovery code.', confirm: 'OK', cancel: null });
 }
 
 /* One-time move from a 6-digit PIN (PBKDF2) to a 10-digit PIN protected by Argon2id. Can't be skipped. */
@@ -2524,6 +2545,41 @@ function pinThen(sub, method, busyText) {
       if (!r.ok) return authError(r);
     } });
 }
+/* ---------- Windows Hello as a second factor */
+async function helloFlow() {
+  if (S.hello) {
+    if (!await dialog({ title: 'Turn off Windows Hello?', message: 'Your PIN alone will open LocalNote again, and the recovery code stops working.', confirm: 'Turn off', danger: true })) return;
+    helloPin('To turn off Windows Hello.', 'disableHello', 'Turning off…', () => toast('Windows Hello turned off'));
+    return;
+  }
+  if (!S.helloAvailable) {
+    dialog({ title: 'Windows Hello isn\'t set up', message: 'Set up a Windows Hello PIN, face or fingerprint in Windows Settings › Accounts › Sign-in options, then come back here.', confirm: 'OK', cancel: null });
+    return;
+  }
+  if (!await dialog({ title: 'Require Windows Hello too?', confirm: 'Continue',
+    message: 'After your PIN, Windows will also ask for your face, fingerprint or Windows PIN. A program that learns your LocalNote PIN still can\'t open your notes unless you confirm.\n\nYou\'ll get a recovery code in case Windows Hello is ever reset. Without Windows Hello or that code, your notes can\'t be opened.' })) return;
+  helloPin('To turn on Windows Hello. Windows then asks you to confirm twice.', 'enableHello', 'Confirm with Windows Hello…', async r => {
+    // shown once and needed if Windows Hello is ever reset: it only closes with the button
+    while (!await dialog({ title: 'Your recovery code', extra: h('div', { class: 'rcode', text: r.code }), confirm: 'I\'ve written it down', cancel: null,
+      message: 'Write this down and keep it away from this PC. With your PIN, it opens your notes if Windows Hello is reset or stops working. It won\'t be shown again.' }));
+    toast('Windows Hello turned on');
+  });
+}
+function helloPin(sub, method, busyText, done) {
+  closeAllOverlays();
+  showScreen('lock', true);
+  lockFoot('');
+  const back = () => { Pad.clearLockout(); showScreen('settings', true); renderSettings(); };
+  Pad.set({ title: 'Enter your PIN', sub, onCancel: back, len: S.pinLength,
+    onEnter: async pin => {
+      Pad.msg(busyText, false, true);
+      flush();
+      const r = await api(method, pin);
+      if (!r.ok) return authError(r);
+      S.hello = method === 'enableHello';
+      back(); done(r);
+    } });
+}
 async function moveAppFlow() {
   if (!await dialog({ title: 'Move LocalNote?', message: 'You’ll choose a new folder or drive, and the app moves there. Your notes stay encrypted on this PC and come with it.', confirm: 'Continue' })) return;
   pinThen('To move LocalNote.', 'moveApp', 'Choose the new folder…');
@@ -2571,6 +2627,9 @@ async function renderSettings() {
     $('#statImages').textContent = r.imgCount ? r.imgCount + ' · ' + fmtSize(r.imgBytes) : 'None';
     $('#statEnc').textContent = 'AES-256-GCM' + (r.kdf ? ' · ' + r.kdf + ' ' + S.pinLength + '-digit PIN' : '') + (r.hardware ? ' · locked to this PC’s TPM' : ' · no TPM found: PIN only');
     $('#statDevice').textContent = r.device || '–';
+    S.hello = !!r.hello; S.helloAvailable = !!r.helloAvailable;
+    $('#helloState').textContent = S.hello ? 'On' : 'Off';
+    $('#helloDesc').textContent = S.hello ? 'Your PIN and Windows Hello are both needed' : S.helloAvailable ? 'After the PIN, also confirm with your face, fingerprint or Windows PIN' : 'Set up Windows Hello in Windows Settings first';
   }
 }
 
@@ -2620,6 +2679,7 @@ function boot() {
   $('#folderMore').onclick = () => { const f = S.data && S.data.folders.find(x => x.id === S.folder); if (f) folderMenu(f); };
   $('#setBack').onclick = goHomeFromSettings;
   $('#changePinRow').onclick = startChangePin;
+  $('#helloRow').onclick = helloFlow;
   $('#logRow').onclick = showLog;
   $('#lockNowRow').onclick = () => { flush(); api('lock'); startUnlock(0); };
   $('#eraseRow').onclick = eraseFlow;
@@ -2677,6 +2737,7 @@ function boot() {
   api('status').then(st => {
     if (st.newPinLength) S.newPinLength = st.newPinLength;
     S.pinLength = st.pinLength || S.newPinLength;
+    S.hello = !!st.hello;
     if (!st.ok || !st.setup) startSetup(); else startUnlock(st.wait);
     if (W.mode === 'moved' && st.setup) $('#lockSub').textContent = 'LocalNote was moved to a new place. Enter your PIN to allow it.';
   });
