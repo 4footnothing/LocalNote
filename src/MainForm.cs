@@ -70,7 +70,8 @@ namespace LocalNote
                 int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid);
                 if (pid == MyPid) backgroundSince = null; else if (backgroundSince == null) backgroundSince = DateTime.UtcNow;
                 bool background = backgroundSince != null && (DateTime.UtcNow - backgroundSince.Value).TotalMilliseconds >= BACKGROUND_LOCK_MS;
-                if (background || IdleMs() >= IDLE_LOCK_MS) { backgroundSince = null; AppHidden(); }
+                // Idle = no physical input (shield.PhysicalIdleMs): a program injecting input can't keep the app open.
+                if (background || (shield.PhysicalIdleMs ?? IdleMs()) >= IDLE_LOCK_MS) { backgroundSince = null; AppHidden(); }
             };
             idleCheck.Start();
             clipboardClear.Tick += (s, e) => ClearCopied();
@@ -111,9 +112,11 @@ namespace LocalNote
                 };
                 var env = await CoreWebView2Environment.CreateAsync(null, AppGuard.WebDir, opts);
                 try { foreach (var f in Directory.GetFiles(env.FailureReportFolderPath, "*", SearchOption.AllDirectories)) File.Delete(f); } catch { } // and don't keep earlier dumps on disk
+                env.ProcessInfosChanged += (o, a) => ShieldWebView(); // a new renderer (the PDF view, a crash restart) gets shielded as it appears
                 var co = env.CreateCoreWebView2ControllerOptions();
                 co.IsInPrivateModeEnabled = true; // nothing (cache, storage, history) is written to disk
                 await web.EnsureCoreWebView2Async(env, co);
+                ShieldWebView(); // before the page loads, so before the PIN or any note reaches these processes
                 var w = web.CoreWebView2;
                 var s = w.Settings;
                 s.AreDevToolsEnabled = false; s.AreBrowserAcceleratorKeysEnabled = false; s.IsStatusBarEnabled = false;
@@ -245,12 +248,16 @@ namespace LocalNote
             switch (t)
             {
                 case "call":
+                    {
+                        string method = Json.Str(m, "method");
+                        if ((method == "export" || method == "printPdf") && !PhysicalRecently()) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"internal\"}"); return; }
+                    }
                     if (launch == AppGuard.Launch.Copy) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"copy\"}"); return; }
                     vault.Call(Json.Str(m, "id"), Json.Str(m, "method"), Json.Str(m, "arg", ""));
                     break;
                 case "setTheme": vault.SetTheme(Json.Str(m, "v")); break;
                 case "transferMode": transferMode = Json.Bool(m, "v"); break;
-                case "copy": CopyText(Json.Str(m, "v")); break;
+                case "copy": if (PhysicalRecently()) CopyText(Json.Str(m, "v")); break;
                 case "pickFiles":
                     {
                         var p = Pick("Choose Word or Text files", "Notes (*.docx;*.txt;*.md;*.zip)|*.docx;*.txt;*.md;*.zip|All files (*.*)|*.*", true);
@@ -273,6 +280,13 @@ namespace LocalNote
                 case "close": closingForReal = true; Close(); break;
             }
         }
+
+        /// <summary>
+        /// Copying and exporting take note text out of the app, so they need a real person: physical key or mouse input in the
+        /// app within the last 10 s. A program sending keystrokes or clicks (SendInput, or messages posted to the window) could
+        /// otherwise press Ctrl+A, Ctrl+C and read the clipboard, or click through Export, without reading any memory.
+        /// </summary>
+        bool PhysicalRecently() { long? idle = shield.PhysicalIdleMs; return idle == null || idle < 10000; }
 
         List<string> Pick(string title, string filter, bool multi)
         {
@@ -399,8 +413,19 @@ namespace LocalNote
             Ui(() => { closingForReal = true; Close(); });
         }
 
+        /// <summary>
+        /// The notes live mostly in WebView2's processes (browser, renderer, GPU), not in this one: give each the same
+        /// permissions as this process (see AppGuard.ShieldProcess). Ones already shielded are skipped.
+        /// </summary>
+        void ShieldWebView()
+        {
+            // the whole tree, not GetProcessInfos(): that leaves out the crash handler (verified), which holds full-access handles to the rest
+            try { foreach (int pid in AppGuard.Descendants("msedgewebview2.exe")) AppGuard.ShieldProcess(pid); } catch { }
+        }
+
         public void Unlocked()
         {
+            Ui(ShieldWebView); // belt and braces: catch any process that appeared without an event
             if (launch != AppGuard.Launch.Moved) return;
             AppGuard.AcceptNewLocation();
             launch = AppGuard.Launch.Normal;

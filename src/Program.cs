@@ -15,8 +15,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("LocalNote")]
 #endif
 [assembly: AssemblyProduct("LocalNote")]
-[assembly: AssemblyVersion("0.3.0.0")]
-[assembly: AssemblyFileVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
+[assembly: AssemblyFileVersion("0.4.0.0")]
 
 namespace LocalNote
 {
@@ -35,6 +35,7 @@ namespace LocalNote
         static int Main(string[] args)
         {
             AppGuard.HardenProcess(); // first, before anything loads a DLL (best effort: Windows 10+ always supports it)
+            AppGuard.ShieldOwnProcess(); // and before any secret exists: no program running as you can read this process's memory
             // WebView2 takes settings from environment variables that any program running as you can set (HKCU\Environment):
             // extra browser arguments such as --remote-debugging-port (verified: it opened the unlocked page to DevTools),
             // another browser folder or profile. None of them is for us, so drop them all before WebView2 starts.

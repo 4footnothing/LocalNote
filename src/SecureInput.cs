@@ -15,7 +15,7 @@ namespace LocalNote
     /// </summary>
     sealed class SecureInput : IDisposable
     {
-        const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
+        const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, LLMHF_INJECTED = 0x01;
         const int LLKHF_INJECTED = 0x10, LLKHF_ALTDOWN = 0x20;
         const int VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, VK_CAPITAL = 0x14, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
 
@@ -32,12 +32,16 @@ namespace LocalNote
         [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(int thread);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ToUnicodeEx(int vk, int scan, byte[] state, StringBuilder buf, int bufLen, int flags, IntPtr hkl);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+        [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+        [StructLayout(LayoutKind.Sequential)] struct MSLLHOOKSTRUCT { public int x, y, mouseData, flags, time; public IntPtr extra; }
+        static readonly int MyPid = Process.GetCurrentProcess().Id;
 
-        readonly HookProc proc;
+        readonly HookProc proc, mouseProc;
         readonly Func<IntPtr> window;
         readonly Action<string> deliver;
         readonly HashSet<int> swallowed = new HashSet<int>();
-        IntPtr hook;
+        IntPtr hook, mouseHook;
+        int lastPhysical = Environment.TickCount;
         /// <summary>Test switch: also shield synthetic keystrokes (normally passed through, e.g. the on-screen keyboard).</summary>
         public bool ShieldInjected;
 
@@ -45,7 +49,7 @@ namespace LocalNote
         /// <param name="deliver">receives each character, on the thread that called Install (must pump messages)</param>
         public SecureInput(Func<IntPtr> window, Action<string> deliver)
         {
-            this.window = window; this.deliver = deliver; proc = Hook;
+            this.window = window; this.deliver = deliver; proc = Hook; mouseProc = MouseHook;
         }
 
         public bool Installed { get { return hook != IntPtr.Zero; } }
@@ -54,12 +58,27 @@ namespace LocalNote
         public void Install()
         {
             IntPtr fresh = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
-            if (fresh == IntPtr.Zero) return; // keep the old one rather than none
-            if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook);
-            hook = fresh;
+            if (fresh != IntPtr.Zero) { if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook); hook = fresh; } // keep the old one rather than none
+            if (mouseHook == IntPtr.Zero) mouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseProc, GetModuleHandle(null), 0); // only watches, so it needn't be first
         }
 
-        public void Dispose() { if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+        public void Dispose() { if (hook != IntPtr.Zero) UnhookWindowsHookEx(hook); if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook); hook = mouseHook = IntPtr.Zero; }
+
+        /// <summary>
+        /// Milliseconds since the last physical key or mouse input made while LocalNote (or one of its dialogs) was in front.
+        /// Injected input (SendInput) is flagged by Windows and messages posted to the window never reach these hooks, so a
+        /// program driving the app can't reset it: it gates the idle lock, copying and exporting. Null if the hooks are missing.
+        /// </summary>
+        public long? PhysicalIdleMs { get { return hook == IntPtr.Zero || mouseHook == IntPtr.Zero ? (long?)null : (uint)(Environment.TickCount - lastPhysical); } }
+
+        static bool OursInFront() { int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid == MyPid; }
+
+        IntPtr MouseHook(int code, IntPtr wParam, IntPtr lParam)
+        {
+            try { if (code >= 0 && (((MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT))).flags & LLMHF_INJECTED) == 0 && OursInFront()) lastPhysical = Environment.TickCount; }
+            catch { }
+            return CallNextHookEx(mouseHook, code, wParam, lParam);
+        }
 
         static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
@@ -67,6 +86,7 @@ namespace LocalNote
         {
             try
             {
+                if (code >= 0) { var k = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT)); if ((k.flags & LLKHF_INJECTED) == 0 && OursInFront()) lastPhysical = Environment.TickCount; }
                 if (code >= 0) { if (Handle((int)wParam, (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT)))) return (IntPtr)1; }
             }
             catch { /* never break the keyboard */ }

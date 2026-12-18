@@ -3,7 +3,7 @@
 #   . .\test\ui.ps1; Install-App; Click 'Settings'; ...; Remove-App
 # Never enter a wrong PIN: Windows' TPM locks PIN keys for hours after a few failures (and Windows Hello PIN shares the limit).
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
-Add-Type 'using System;using System.Runtime.InteropServices;public static class PnWin{[DllImport("user32.dll")]public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);}'
+Add-Type 'using System;using System.Runtime.InteropServices;public static class PnWin{[DllImport("user32.dll")]public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);[DllImport("kernel32.dll")]static extern IntPtr OpenProcess(int a,bool i,int p);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr h);[DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool QueryFullProcessImageName(IntPtr h,int f,System.Text.StringBuilder s,ref int n);public static string ImagePath(int pid){IntPtr h=OpenProcess(0x1000,false,pid);if(h==IntPtr.Zero)return null;try{var s=new System.Text.StringBuilder(1024);int n=s.Capacity;return QueryFullProcessImageName(h,0,s,ref n)?s.ToString():null;}finally{CloseHandle(h);}}}'
 $script:TA = [Windows.Automation.TreeScope]::Descendants
 $script:pin = '2468024680'
 
@@ -37,7 +37,7 @@ function Enter-Pin {
 
 # Points the helpers at the running test install (its process changes each time the app locks and restarts). Returns $true if found.
 function Find-App([string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
-  for ($i = 0; $i -lt 40; $i++) { $a = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1; if ($a) { Use-App $a.Id; return $true }; Start-Sleep -Milliseconds 500 }
+  for ($i = 0; $i -lt 40; $i++) { $a = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { [PnWin]::ImagePath($_.Id) -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1; if ($a) { Use-App $a.Id; return $true }; Start-Sleep -Milliseconds 500 }
   $false
 }
 
@@ -47,7 +47,7 @@ function Install-App([string]$Exe = "$PSScriptRoot\..\out\e2e\LocalNote.exe", [s
   New-Item -ItemType Directory -Force $Dir | Out-Null; Copy-Item $Exe $Dir -Force
   $p = Start-Process "$Dir\LocalNote.exe" -WorkingDirectory $Dir -PassThru
   Use-App $p.Id; Start-Sleep 2; Press-Native 'OK' # "LocalNote needs a folder of its own"
-  $app = $null; for ($i = 0; $i -lt 40 -and -not $app; $i++) { Start-Sleep -Milliseconds 500; $app = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1 }
+  $app = $null; for ($i = 0; $i -lt 40 -and -not $app; $i++) { Start-Sleep -Milliseconds 500; $app = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { [PnWin]::ImagePath($_.Id) -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1 }
   if (-not $app) { "  installed copy didn't start" | Out-Host; return $false }
   Use-App $app.Id
   (Wait-Text 'Create a PIN' 20) -and (Enter-Pin) -and (Wait-Text 'Confirm your PIN' 10) -and (Enter-Pin) -and (Wait-Text 'Welcome' 60)

@@ -275,6 +275,68 @@ namespace LocalNote
             return a && b;
         }
 
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, int rev, out IntPtr sd, IntPtr size);
+        [DllImport("advapi32.dll")] static extern bool GetSecurityDescriptorDacl(IntPtr sd, out bool present, out IntPtr dacl, out bool defaulted);
+        [DllImport("advapi32.dll")] static extern int SetSecurityInfo(IntPtr h, int type, int info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+        [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+        /// <summary>
+        /// Replaces a process's permissions so that you (and SYSTEM) can only see it, wait for it and end it: no program,
+        /// yours included, can open it to read or write its memory, inject a thread, debug it, dump it or copy its handles.
+        /// The OWNER RIGHTS entry takes away the owner's built-in right to put the old permissions back. Handles opened before
+        /// keep working (that's how WebView2's own processes still talk to each other). Administrators get past this with
+        /// SeDebugPrivilege; nothing in user mode stops that.
+        /// </summary>
+        public static bool ShieldProcess(IntPtr process)
+        {
+            // 0x101001 = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE (Task Manager can still end it)
+            string sddl = "D:P(A;;0x101001;;;" + WindowsIdentity.GetCurrent().User.Value + ")(A;;0x101001;;;SY)(A;;0x101000;;;OW)";
+            IntPtr sd, dacl; bool present, defaulted;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1, out sd, IntPtr.Zero)) return false;
+            try { return GetSecurityDescriptorDacl(sd, out present, out dacl, out defaulted) && SetSecurityInfo(process, 6 /* SE_KERNEL_OBJECT */, 4 | unchecked((int)0x80000000) /* DACL, PROTECTED */, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero) == 0; }
+            finally { LocalFree(sd); }
+        }
+
+        public static bool ShieldOwnProcess() { return ShieldProcess(GetCurrentProcess()); }
+
+        /// <summary>Shields another process of ours (a WebView2 process). Once done, even this app can't open it again for more.</summary>
+        public static bool ShieldProcess(int pid)
+        {
+            IntPtr h = OpenProcess(0x40000 | 0x20000 /* WRITE_DAC | READ_CONTROL */, false, pid);
+            if (h == IntPtr.Zero) return false; // already shielded, or gone
+            try { return ShieldProcess(h); } finally { CloseHandle(h); }
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct PROCESSENTRY32 { public int dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID; public int th32ModuleID, cntThreads, th32ParentProcessID, pcPriClassBase, dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile; }
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(int flags, int pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snap, ref PROCESSENTRY32 e);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32 e);
+
+        /// <summary>
+        /// Every process named exe below this one (WebView2's browser, renderers, GPU, utilities and its crash handler).
+        /// The crash handler holds full-access handles to the others, so leaving it open would let a program copy one of those.
+        /// </summary>
+        public static System.Collections.Generic.List<int> Descendants(string exe)
+        {
+            var all = new System.Collections.Generic.List<PROCESSENTRY32>();
+            IntPtr snap = CreateToolhelp32Snapshot(2 /* TH32CS_SNAPPROCESS */, 0);
+            if (snap == (IntPtr)(-1)) return new System.Collections.Generic.List<int>();
+            try { var e = new PROCESSENTRY32 { dwSize = Marshal.SizeOf(typeof(PROCESSENTRY32)) }; for (bool ok = Process32FirstW(snap, ref e); ok; ok = Process32NextW(snap, ref e)) all.Add(e); }
+            finally { CloseHandle(snap); }
+            var tree = new System.Collections.Generic.List<int> { Process.GetCurrentProcess().Id };
+            for (bool grew = true; grew;)
+            {
+                grew = false;
+                foreach (var e in all) if (!tree.Contains(e.th32ProcessID) && tree.Contains(e.th32ParentProcessID) && string.Equals(e.szExeFile, exe, StringComparison.OrdinalIgnoreCase)) { tree.Add(e.th32ProcessID); grew = true; }
+            }
+            tree.RemoveAt(0);
+            return tree;
+        }
+
         [DllImport("wer.dll", CharSet = CharSet.Unicode)] static extern int WerAddExcludedApplication(string exe, bool allUsers);
         [DllImport("wer.dll", CharSet = CharSet.Unicode)] static extern int WerRemoveExcludedApplication(string exe, bool allUsers);
 
