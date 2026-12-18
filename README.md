@@ -33,6 +33,7 @@ because the folder is what gets protected. Notes live in `%LOCALAPPDATA%\LocalNo
 | Phone → PC | Phone: Settings › Transfer › save files. PC: *Restore from another device* › *Find it on a connected phone* (USB, File transfer) or choose the `.pnt`. |
 | PC → phone | Settings › Transfer to another device › *Copy to the phone* (puts the `.pnt` in Download). On the phone: *Restore from another phone*. |
 | PC → PC | Same screen › *Save the transfer files to a folder*. This writes the exe and the `.pnt` together. |
+| Add a video or sound | In a page: *Blocks* (or type /) › *Video or sound*. MP4, MOV, M4V, M4A, MP3 or WAV, up to 100 MB. Click its frame to resize or delete it. |
 
 A copy of the exe never carries notes. Opening a copy says so.
 
@@ -46,6 +47,7 @@ A copy of the exe never carries notes. Opening a copy says so.
 - **Walking away.** The app locks after 5 minutes without keyboard or mouse input, after about a minute behind another program's window, and also when it's minimised or closed, when Windows locks, and when the PC sleeps.
 - **Code injected into the app.** Only Microsoft-signed DLLs can load into it, and Windows' legacy injection points (global hook DLLs, AppInit_DLLs) are switched off for it. Third-party Explorer add-ons don't show in its file dialogs as a result.
 - **Memory while unlocked.** The app and the WebView2 processes holding your notes refuse to be read, dumped, debugged or injected into by other programs, including ones running as you. Administrators are the exception (see Limits).
+- **Photos, videos and sounds.** Location, date, camera model and other metadata are removed when you add them, and file names aren't kept (F32). Clips play from memory; nothing decrypted is written to disk.
 - **Watchdog.** If another program gets access to the app's memory (an administrator's tool, or a program that started LocalNote itself), the app locks at once, warns you which program it is, and refuses your PIN until that access is gone. A program that only launched it is shaken off automatically: the app restarts itself.
 - **Fake keystrokes and clicks.** Copying and exporting need real keyboard or mouse input in the app within the last 10 seconds, and only real input counts toward the idle lock. A program sending input can't copy notes out or keep the app open.
 - **Memory after locking.** When the app locks after being unlocked, it restarts itself (the window comes back locked, in the same place), so the PIN and note text aren't left in memory for a program that reads it later.
@@ -59,6 +61,7 @@ A copy of the exe never carries notes. Opening a copy says so.
 - **Administrators and the kernel.** An administrator (or malware that gets admin) can read the unlocked app's memory, because Windows lets admins bypass process permissions. The watchdog notices most such tools and locks the app, but a quick read between its checks, a system service or a driver can slip past. Kernel-level keyloggers and screen grabbers are out of reach for any normal app too. While the app is locked, nothing secret is left in its memory. Your account is safest as a **standard (non-admin) account**: then malware can't get admin without your password.
 - **Fake PIN pads.** Malware running as you can show a lookalike LocalNote window, or swap the exe, and ask for your PIN. No app can prevent that. Be wary if LocalNote asks for your PIN when you didn't open it.
 - `move` in a command prompt within the same drive skips the Explorer add-in. The app then sees it was moved and asks for the PIN before opening.
+- Videos and sounds stay on this PC when you transfer to a phone (the phone app shows pictures only), and Word, text and PDF exports show them as [Video] or [Sound]. Videos the PC can't decode (for example HEVC from newer iPhones without Windows' HEVC extension) are kept but say they can't be played.
 - Windows' file dialogs (choose files, save export) aren't hidden from capture. They show file names, not notes.
 - Wrong PINs count toward the TPM anti-guessing limit that **Windows Hello PIN sign-in shares**. After several wrong PINs, both pause for a while.
 - On a PC **without a TPM**, only the PIN layer protects the notes (Settings says so). Someone with a copy of the files can then guess offline. Argon2id makes each guess expensive, but trying all 10 billion PINs is within reach of a well-equipped attacker (roughly days to months of GPU time).
@@ -68,6 +71,13 @@ A copy of the exe never carries notes. Opening a copy says so.
 ## Changes
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag and a GitHub release.
+
+**0.7.0, 18 December 2026**
+- Videos and sounds in notes (MP4, MOV, M4V, M4A, MP3, WAV), encrypted like pictures and stripped of location, dates and device details (F32). Photos were already stripped; that's now tested.
+- Windows Hello as a second factor (0.6.0) is withdrawn. If you turned it on in 0.6.0, turn it off there before updating; this version says so and changes nothing.
+
+**0.6.0, 18 December 2026** (withdrawn in 0.7.0)
+- Windows Hello as an optional second factor after the PIN, with a recovery code.
 
 **0.5.0, 18 December 2026**
 - Watchdog (F29): an administrator's tool or a launching program with access to the app's memory makes it lock, warn you and pause PIN entry. Before, they could read the unlocked app unseen.

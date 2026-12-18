@@ -41,6 +41,7 @@ static class Tests
             ImporterParity(samples);
         ImporterHostile();
             ExporterParity();
+            MediaClean();
             VaultLifecycle();
             Protection();
             Hardening(); // last: the process stays hardened afterwards
@@ -248,6 +249,69 @@ static class Tests
         return Encoding.ASCII.GetString(b, pos + 1, b[pos]);
     }
 
+    static byte[] U32(uint v) { return new[] { (byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v }; }
+    static byte[] A(string s) { return Encoding.ASCII.GetBytes(s); }
+    static bool Has(byte[] b, string s) { return Encoding.GetEncoding(28591).GetString(b).Contains(s); }
+    static byte[] Box(string type, params byte[][] parts) { byte[] body = Bytes.Concat(parts); return Bytes.Concat(U32((uint)body.Length + 8), A(type), body); }
+
+    /// <summary>An MP4 laid out like a phone video: recording times, a location and maker tag, a video track and a GPS track whose sample sits in mdat.</summary>
+    static byte[] TestMp4()
+    {
+        byte[] ftyp = Box("ftyp", A("isom"), U32(0), A("isommp41")), video = A("VIDEOFRAME-DATA!"), gps = A("GPS+48.8584+002.2945");
+        Func<uint, byte[]> moov = at =>
+        {
+            Func<string, uint, uint, byte[]> trak = (handler, off, len) => Box("trak",
+                Box("tkhd", new byte[4], U32(0x5A5A5A5A), U32(0x5A5A5A5A), new byte[72]),
+                Box("mdia", Box("mdhd", new byte[4], U32(0x5A5A5A5A), U32(0x5A5A5A5A), new byte[12]),
+                    Box("hdlr", new byte[8], A(handler), new byte[12], A("handler\0")),
+                    Box("minf", Box("stbl", Box("stsc", new byte[4], U32(1), U32(1), U32(1), U32(1)), Box("stsz", new byte[4], U32(0), U32(1), U32(len)), Box("stco", new byte[4], U32(1), U32(off))))));
+            return Box("moov", Box("mvhd", new byte[4], U32(0x5A5A5A5A), U32(0x5A5A5A5A), new byte[88]),
+                Box("udta", Box("Lxyz", A("+48.8584+002.2945/"))), Box("meta", new byte[4], Box("keys", A("com.apple.quicktime.make Apple iPhone 15"))),
+                trak("vide", at, (uint)video.Length), trak("meta", at + (uint)video.Length, (uint)gps.Length));
+        };
+        uint start = (uint)(ftyp.Length + moov(0).Length + 8);
+        return Bytes.Concat(ftyp, moov(start), Box("mdat", video, gps));
+    }
+
+    static byte[] TestWav() { return Bytes.Concat(A("RIFF"), BitConverter.GetBytes(4 + 24 + 30 + 16), A("WAVE"), A("fmt "), BitConverter.GetBytes(16), new byte[] { 1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x80, 0x3E, 0, 0, 2, 0, 16, 0 }, A("LIST"), BitConverter.GetBytes(22), A("INFOIART"), BitConverter.GetBytes(10), A("secret-ar\0"), A("data"), BitConverter.GetBytes(8), new byte[8]); }
+
+    static void MediaClean()
+    {
+        string kind;
+        byte[] mp4 = TestMp4(), m = Media.Clean((byte[])mp4.Clone(), ".mp4", out kind);
+        Check(kind == "video" && m.Length == mp4.Length && Has(m, "ftyp") && Has(m, "VIDEOFRAME-DATA!"), "Media: MP4 cleaned in place (same size, so the video's sample offsets still hold) and the video data kept");
+        Check(Has(mp4, "48.8584") && !Has(m, "48.8584") && !Has(m, "iPhone"), "Media: MP4 location (user data, Apple metadata and the GPS track's samples) and camera model removed");
+        Check(!Has(m, "ZZZZ") && Encoding.ASCII.GetString(m).Split(new[] { "trak" }, StringSplitOptions.None).Length == 2, "Media: MP4 recording dates zeroed and the GPS track unlinked");
+        Check(Throws<InvalidDataException>(() => Media.Clean(Bytes.Slice(mp4, 0, mp4.Length - 30), ".mp4", out kind)) && Throws<InvalidDataException>(() => Media.Clean(mp4, ".webm", out kind)),
+            "Media: a damaged clip or a format it can't clean is refused, not stored with its metadata");
+
+        byte[] frames = Bytes.Concat(new byte[] { 0xFF, 0xFB, 0x90, 0x00 }, new byte[100]);
+        byte[] id3 = Bytes.Concat(A("ID3"), new byte[] { 4, 0, 0, 0, 0, 0, 20 }, A("TIT2secret-title-xyz"));
+        byte[] mp3 = Media.Clean(Bytes.Concat(id3, frames, A("TAG"), A("secret-v1".PadRight(125))), ".mp3", out kind);
+        Check(kind == "audio" && mp3.Length == frames.Length && mp3[0] == 0xFF && !Has(mp3, "secret"), "Media: MP3 tags (ID3v1 and ID3v2) cut off, the audio kept");
+
+        byte[] wav = Media.Clean(TestWav(), ".wav", out kind);
+        Check(Has(TestWav(), "secret") && !Has(wav, "secret") && Has(wav, "fmt ") && Has(wav, "data") && BitConverter.ToInt32(wav, 4) == wav.Length - 8 && wav.Length == 12 + 24 + 16,
+            "Media: WAV info chunks (artist, software, dates) dropped, the format and audio kept");
+
+        // A photo carrying its camera, date and GPS position, the way a phone saves it.
+        byte[] jpg;
+        using (var bmp = new Bitmap(400, 300))
+        {
+            using (var g = Graphics.FromImage(bmp)) g.Clear(Color.Teal);
+            Action<int, short, byte[]> tag = (id, type, v) => { var pi = (System.Drawing.Imaging.PropertyItem)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(System.Drawing.Imaging.PropertyItem)); pi.Id = id; pi.Type = type; pi.Len = v.Length; pi.Value = v; bmp.SetPropertyItem(pi); };
+            tag(0x010F, 2, A("SecretCam\0")); tag(0x0132, 2, A("2026:01:02 03:04:05\0")); tag(0x0001, 2, A("N\0"));
+            tag(0x0002, 5, Bytes.Concat(BitConverter.GetBytes(48), BitConverter.GetBytes(1), BitConverter.GetBytes(51), BitConverter.GetBytes(1), BitConverter.GetBytes(30), BitConverter.GetBytes(1)));
+            var ms = new MemoryStream(); bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg); jpg = ms.ToArray();
+        }
+        int[] tracked = { 0x010F, 0x0110, 0x0132, 0x9003, 0x8825, 0x0001, 0x0002, 0x0003, 0x0004 };
+        Func<byte[], bool> anyTag = b => { using (var im = Image.FromStream(new MemoryStream(b))) return im.PropertyIdList.Any(tracked.Contains); };
+        byte[] outJpg = Images.Process(jpg, ".jpg").Bytes;
+        Check(anyTag(jpg) && Has(jpg, "SecretCam") && !anyTag(outJpg) && !Has(outJpg, "SecretCam") && !Has(outJpg, "2026:01:02"), "Images: camera, date and GPS position removed from added photos");
+    }
+
+    static bool Throws<T>(Action a) where T : Exception { try { a(); return false; } catch (T) { return true; } }
+
     static bool TpmKeyExists(string name) { try { Tpm.Encrypt(name, new byte[8]); return true; } catch (Tpm.TpmException e) { return !e.Missing; } }
 
     static void VaultLifecycle()
@@ -285,13 +349,26 @@ static class Tests
         if (!Json.Bool(gi, "ok")) Console.WriteLine("   id=" + imgId + " got: " + Json.Write(gi).Substring(0, Math.Min(200, Json.Write(gi).Length)));
         Check(Json.Str(gi, "data", "").StartsWith("data:image/png;base64,iVBOR"), "Vault: picture reads back (PNG with alpha kept as PNG, like Android)");
 
+        string mp4f = Path.Combine(work, "clip.mp4"), wavf = Path.Combine(work, "voice.wav"), txtf = Path.Combine(work, "clip.webm");
+        File.WriteAllBytes(mp4f, TestMp4()); File.WriteAllBytes(wavf, TestWav()); File.WriteAllBytes(txtf, TestMp4());
+        v.AddMedia(new List<string> { mp4f, wavf, txtf });
+        string madd = h.WaitEvent("__mediaAdded") ?? "";
+        var mids = System.Text.RegularExpressions.Regex.Matches(madd, "\"id\":\"([0-9a-f]{16})\"").Cast<System.Text.RegularExpressions.Match>().Select(x => x.Groups[1].Value).ToList();
+        Check(mids.Count == 2 && madd.Contains("\"kind\":\"video\"") && madd.Contains("\"kind\":\"audio\"") && madd.EndsWith(" 1"), "Vault: a video and a sound added; a format it can't clean refused");
+        if (mids.Count == 2)
+        {
+            byte[] back = v.ReadMediaAsync(mids[0]).Result, onDisk = File.ReadAllBytes(Path.Combine(dir, "images", mids[0] + ".bin"));
+            Check(back != null && Has(back, "VIDEOFRAME-DATA!") && !Has(back, "48.8584") && !Has(onDisk, "VIDEOFRAME") && !Has(onDisk, "ftyp"), "Vault: the clip is stored encrypted and plays back without its location");
+            Check(!Json.Bool(Call(v, h, "getImage", mids[0]), "ok") && v.ReadMediaAsync(imgId).Result == null, "Vault: a clip can't be read as a picture or a picture as a clip");
+        }
+
         Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"9876543210\"}"), "ok"), "Vault: PIN changed");
         string key2 = TpmKeyOf(vf);
         Check(key2 != key1 && !TpmKeyExists(key1) && TpmKeyExists(key2), "Vault: changing the PIN makes a new TPM key and deletes the old one");
         pin = "9876543210";
 
         var prep = Call(v, h, "prepareTransfer", pin);
-        Check(Json.Bool(prep, "ok") && Json.Int(prep, "images", 0) == 1, "Vault: transfer file prepared");
+        Check(Json.Bool(prep, "ok") && Json.Int(prep, "images", 0) == 1 && Json.Int(prep, "media", 0) == 2, "Vault: transfer file prepared (the picture goes, the 2 clips stay: the phone app shows pictures only)");
         string got = Java("readpnt", Path.Combine(cache, "transfer", "transfer.pnt"), pin);
         Check(got.Contains("secret ✓") && got.Contains("image " + imgId) && got.Contains("read ok"), "Windows → Android: the Android code opens this PC's transfer file with the PIN");
 

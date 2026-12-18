@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src https://privatenotes.local/media/;">
 <title>LocalNote</title>
 <style>
 :root{
@@ -262,6 +262,12 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
 #editor .img img{display:block; max-width:100%; height:auto; border-radius:4px; background:var(--hover); min-height:40px}
 #editor .img.sel img{outline:3px solid var(--accent); outline-offset:2px}
 #editor .img.missing img{min-height:80px}
+#editor .media{padding:6px 0; margin:2px 0; user-select:none; -webkit-user-select:none}
+#editor .media video,#editor .media audio{display:block; max-width:100%; border-radius:4px}
+#editor .media video{background:#000}
+#editor .media .cap{font-size:12px; color:var(--text3); padding:4px 2px 0; cursor:pointer}
+#editor .media.sel video,#editor .media.sel audio{outline:3px solid var(--accent); outline-offset:2px}
+#editor .media.missing .cap{color:#d44c47}
 #toolbar .tool.tbl{display:none}
 #toolbar.in-table .tool.tbl{display:flex}
 #toolbar.in-table .tool[data-type],#toolbar.in-table .tool.blk{display:none}
@@ -366,11 +372,11 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
   <div class="slash" id="slash" hidden></div>
   <div class="pop" id="colorPanel" hidden></div>
   <div class="imgbar" id="imgbar" hidden>
-    <div class="ib-top"><span>Image size</span><span id="imgPct">100%</span></div>
+    <div class="ib-top"><span>Size</span><span id="imgPct">100%</span></div>
     <input type="range" id="imgRange" min="10" max="100" step="5" value="100">
     <div class="ib-btns">
       <button data-w="25">Small</button><button data-w="50">Medium</button><button data-w="75">Large</button><button data-w="100">Full</button>
-      <button class="danger" id="imgDel" aria-label="Delete image"></button>
+      <button class="danger" id="imgDel" aria-label="Delete"></button>
       <button class="done" id="imgDone">Done</button>
     </div>
   </div>
@@ -412,7 +418,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
       <div class="label">Storage</div>
       <div class="group">
         <div class="set-row"><span data-ic="page"></span><div class="set-main"><div class="set-t">Pages</div><div class="set-d" id="statFolders"></div></div><span class="set-v" id="statPages">–</span></div>
-        <div class="set-row"><span data-ic="image"></span><div class="set-main"><div class="set-t">Images</div></div><span class="set-v" id="statImages">–</span></div>
+        <div class="set-row"><span data-ic="image"></span><div class="set-main"><div class="set-t">Images, videos &amp; sounds</div></div><span class="set-v" id="statImages">–</span></div>
         <div class="set-row"><span data-ic="shield"></span><div class="set-main"><div class="set-t">Encryption</div><div class="set-d" id="statEnc">AES-256-GCM</div></div><span class="set-v" id="statSize">–</span></div>
         <div class="set-row"><span data-ic="phone"></span><div class="set-main"><div class="set-t">This device</div><div class="set-d" id="statDevice">–</div></div></div>
       </div>
@@ -477,6 +483,7 @@ const ICONS = {
   usb: '<path d="M12 3v15"/><path d="M9.5 5.5L12 3l2.5 2.5"/><path d="M12 13l-4-2.5V8"/><path d="M12 15.5l4-2.5v-2.5"/><rect x="6.8" y="6.5" width="2.4" height="2.4" rx=".4"/><circle cx="16" cy="9.5" r="1.3"/><circle cx="12" cy="19.5" r="1.8"/>',
   done: '<circle cx="12" cy="12" r="8.5"/><path d="M8 12.3l2.7 2.7L16 9.5"/>',
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  play: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5z"/>',
   image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-8.5 8.5"/>',
   table: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M10 10v9.5M15 10v9.5"/>',
   chevdown: '<path d="M6 9.5l6 6 6-6"/>',
@@ -742,6 +749,7 @@ function authError(r) {
     return { error: 'Incorrect PIN.' };
   }
   if (r.error === 'locked_out') { setTimeout(() => Pad.lockout(r.wait), 0); return { error: 'Too many attempts.' }; }
+  if (r.error === 'hello_vault') return { error: 'These notes were locked with Windows Hello by LocalNote 0.6.0, which this version doesn\'t support. Open them with 0.6.0, turn off Settings › Windows Hello, then use this version again. Nothing was changed.' };
   if (r.error === 'keystore') return { error: "This PC's security chip (TPM) couldn't open your notes." };
   if (r.error === 'tpm_locked') return { error: "This PC's security chip (TPM) is pausing PIN checks after several wrong PINs (Windows protects against guessing this way). Try again later; it can take a few hours." };
   if (r.error === 'copy') return { error: 'This copy of the app has no notes.' };
@@ -971,7 +979,7 @@ function openVault(data) {
 }
 function allImageIds() {
   const ids = new Set();
-  for (const n of S.data.notes) for (const m of n.html.matchAll(/data-img="([0-9a-f]{16})"/g)) ids.add(m[1]);
+  for (const n of S.data.notes) for (const m of n.html.matchAll(/data-(?:img|media)="([0-9a-f]{16})"/g)) ids.add(m[1]);
   return Array.from(ids);
 }
 function wipe() {
@@ -1058,10 +1066,10 @@ function noteText(n) {
   S.textCache.set(n.id, { html: n.html, text });
   return text;
 }
-function isNoteEmpty(n) { return !n.title.trim() && !n.icon && !noteText(n) && !/<hr|data-img|<table/i.test(n.html); }
+function isNoteEmpty(n) { return !n.title.trim() && !n.icon && !noteText(n) && !/<hr|data-img|data-media|<table/i.test(n.html); }
 function noteSize(n) {
   let size = new Blob([n.title, n.html]).size;
-  for (const m of n.html.matchAll(/data-img="([0-9a-f]{16})"/g)) size += S.imgSizes[m[1]] || 0;
+  for (const m of n.html.matchAll(/data-(?:img|media)="([0-9a-f]{16})"/g)) size += S.imgSizes[m[1]] || 0;
   return size;
 }
 function fmtSize(b) {
@@ -1158,7 +1166,7 @@ function row(n) {
     h('span', { class: 'row-ic' }, noteIcon(n)),
     h('div', { class: 'row-main' },
       h('div', { class: 'row-title' + (n.title ? '' : ' untitled'), text: n.title || 'Untitled' }),
-      h('div', { class: 'row-sub', text: preview || (/data-img/.test(n.html) ? 'Image' : 'Empty page') })),
+      h('div', { class: 'row-sub', text: preview || (/data-img/.test(n.html) ? 'Image' : /data-media/.test(n.html) ? 'Video or sound' : 'Empty page') })),
     h('span', { class: 'row-time', text: rowMeta(n) }), more);
   more.addEventListener('pointerdown', e => e.stopPropagation());
   more.addEventListener('click', e => { e.stopPropagation(); noteMenu(n, false); });
@@ -1448,6 +1456,13 @@ function cleanNode(n) {
     }
     return el;
   }
+  if (tag === 'DIV' && n.classList.contains('media')) {
+    const id = n.getAttribute('data-media') || '', kind = n.getAttribute('data-kind');
+    if (!/^[0-9a-f]{16}$/.test(id) || (kind !== 'video' && kind !== 'audio')) return null;
+    const el = document.createElement('div'); el.className = 'media'; el.setAttribute('data-media', id); el.setAttribute('data-kind', kind);
+    const w = parseInt(n.getAttribute('data-w'), 10); if (w > 0) el.setAttribute('data-w', String(Math.max(10, Math.min(100, w))));
+    return el;
+  }
   if (tag === 'TABLE') {
     const t = document.createElement('table'), body = document.createElement('tbody');
     t.append(body);
@@ -1499,10 +1514,11 @@ function btype(b) {
   if (t === 'HR') return 'hr';
   if (t === 'TABLE') return 'table';
   if (b.classList.contains('img')) return 'img';
+  if (b.classList.contains('media')) return 'media';
   if (b.classList.contains('todo')) return 'todo';
   return 'p';
 }
-const SOLID = new Set(['hr', 'table', 'img']);
+const SOLID = new Set(['hr', 'table', 'img', 'media']);
 function isEmptyBlock(b) { return !SOLID.has(btype(b)) && b.textContent.replace(/[​﻿]/g, '') === ''; }
 function textOffset(el) {
   const s = getSelection(); if (!s.rangeCount) return 0;
@@ -1553,7 +1569,7 @@ const ED = {
     let touch = null;
     r.addEventListener('touchstart', e => {
       const t = e.touches[0];
-      touch = { x: t.clientX, y: t.clientY, at: Date.now(), img: e.target.closest ? e.target.closest('.img') : null };
+      touch = { x: t.clientX, y: t.clientY, at: Date.now(), img: pickable(e.target) };
       this.checkTap(e, t);
     }, { passive: false });
     r.addEventListener('touchend', e => {
@@ -1563,7 +1579,7 @@ const ED = {
       touch = null;
     }, { passive: false });
     r.addEventListener('mousedown', e => {
-      const img = e.target.closest ? e.target.closest('.img') : null;
+      const img = pickable(e.target);
       if (img) { e.preventDefault(); selectImage(img); return; }
       this.checkTap(e, e);
     });
@@ -1577,6 +1593,7 @@ const ED = {
     for (const b of Array.from(r.children)) {
       if (b.tagName === 'UL' || b.tagName === 'OL') { for (const li of b.children) if (!li.firstChild) li.append(h('br')); }
       else if (b.classList.contains('img')) renderImage(b);
+      else if (b.classList.contains('media')) renderMedia(b);
       else if (!SOLID.has(btype(b)) && !b.firstChild) b.append(h('br'));
     }
   },
@@ -1584,11 +1601,12 @@ const ED = {
     if (this.isEmptyDoc()) return '';
     const c = this.root.cloneNode(true);
     for (const im of c.querySelectorAll('.img')) { im.textContent = ''; im.removeAttribute('contenteditable'); im.className = 'img'; }
+    for (const m of c.querySelectorAll('.media')) { m.textContent = ''; m.removeAttribute('contenteditable'); m.className = 'media'; }
     for (const el of c.querySelectorAll('[style]')) el.removeAttribute('style');
     for (const el of c.querySelectorAll('[aria-hidden]')) el.removeAttribute('aria-hidden'); // set by the host's UIA hiding, not note content
     return c.innerHTML;
   },
-  isEmptyDoc() { return this.root.textContent.trim() === '' && !this.root.querySelector('hr,table,.img'); },
+  isEmptyDoc() { return this.root.textContent.trim() === '' && !this.root.querySelector('hr,table,.img,.media'); },
   normalize() {
     const r = this.root;
     const sel = getSelection();
@@ -1663,6 +1681,7 @@ const ED = {
     }
     if (type === 'table') { insertTable(b); return; }
     if (type === 'img') { addImage(b); return; }
+    if (type === 'media') { addMedia(b); return; }
     const el = this.makeEl(type);
     while (b.firstChild) el.append(b.firstChild);
     if (!el.firstChild) el.append(h('br'));
@@ -1726,7 +1745,7 @@ const ED = {
       if (ty !== 'p' && !SOLID.has(ty)) { e.preventDefault(); this.setType(b, 'p'); return; }
       const prev = b.previousElementSibling;
       if (prev && prev.tagName === 'HR') { e.preventDefault(); prev.remove(); edited(); this.updateUI(); return; }
-      if (prev && prev.classList.contains('img')) {
+      if (prev && (prev.classList.contains('img') || prev.classList.contains('media'))) {
         e.preventDefault();
         if (isEmptyBlock(b) && b.nextElementSibling) b.remove();
         selectImage(prev);
@@ -1872,6 +1891,48 @@ window.__imagesAdded = (json, failed) => {
   if (list.length) { edited(); ED.updateUI(); setTimeout(() => lastEl && lastEl.scrollIntoView({ block: 'nearest' }), 80); }
   if (failed) toast(failed + (failed === 1 ? " image couldn't be added" : " images couldn't be added"));
 };
+/* =========================================================== videos and sounds */
+const MEDIA_URL = 'https://privatenotes.local/media/';
+function fmtTime(s) { s = Math.round(s || 0); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+function renderMedia(div) {
+  div.setAttribute('contenteditable', 'false');
+  div.textContent = '';
+  const audio = div.dataset.kind === 'audio', name = audio ? 'Sound' : 'Video';
+  const el = document.createElement(audio ? 'audio' : 'video');
+  el.controls = true; el.preload = 'metadata'; el.disablePictureInPicture = true;
+  el.setAttribute('controlslist', 'nodownload noremoteplayback');
+  el.style.width = (+div.dataset.w || 100) + '%';
+  const cap = h('div', { class: 'cap', text: name });
+  el.addEventListener('loadedmetadata', () => { cap.textContent = name + ' · ' + fmtTime(el.duration); });
+  el.addEventListener('error', () => { div.classList.add('missing'); cap.textContent = name + ' · can’t be played on this PC'; });
+  el.src = MEDIA_URL + div.dataset.media;
+  div.append(el, cap);
+}
+let mediaAnchor = null;
+function addMedia(b) {
+  mediaAnchor = b || ED.currentBlock();
+  if (mediaAnchor && mediaAnchor.closest && mediaAnchor.closest('table')) mediaAnchor = mediaAnchor.closest('table');
+  try { Bridge.pickMedia(); } catch (e) { toast("Couldn't open your files"); }
+}
+window.__mediaAdded = (json, failed) => {
+  if (!S.data || S.screen !== 'page' || !S.current) return;
+  let list; try { list = JSON.parse(json); } catch (e) { return; }
+  const anchor = mediaAnchor && ED.root.contains(mediaAnchor) ? mediaAnchor : ED.root.lastElementChild;
+  let lastEl = null;
+  for (const m of list) {
+    S.imgSizes[m.id] = m.size;
+    const div = h('div', { class: 'media', 'data-media': m.id, 'data-kind': m.kind, 'data-w': '100' });
+    if (lastEl) { lastEl.after(div); if (!div.nextElementSibling || SOLID.has(btype(div.nextElementSibling))) div.after(emptyLine()); }
+    else ED.insertSolid(anchor, div);
+    renderMedia(div);
+    lastEl = div;
+  }
+  mediaAnchor = null;
+  if (list.length) { edited(); ED.updateUI(); setTimeout(() => lastEl && lastEl.scrollIntoView({ block: 'nearest' }), 80); }
+  if (failed) toast(failed + (failed === 1 ? " clip couldn't be added" : " clips couldn't be added") + ' (MP4, MOV, M4A, MP3 or WAV, up to 100 MB)');
+};
+/* What a tap or click selects: a picture or clip, but not the clip's own play controls. */
+function pickable(t) { return !t || !t.closest || t.closest('video,audio') ? null : t.closest('.img,.media'); }
 function selectImage(div) {
   if (!div || !ED.root.contains(div)) return;
   if (document.activeElement === ED.root) ED.root.blur();
@@ -1892,7 +1953,7 @@ function setImageWidth(w) {
   const div = S.selImg; if (!div) return;
   w = Math.max(10, Math.min(100, Math.round(w)));
   div.dataset.w = String(w);
-  const img = div.querySelector('img'); if (img) img.style.width = w + '%';
+  const img = div.querySelector('img,video,audio'); if (img) img.style.width = w + '%';
   syncImageBar(); edited();
 }
 function deselectImage() {
@@ -1906,7 +1967,7 @@ function deleteSelectedImage() {
   deselectImage();
   div.remove();
   ED.normalize(); edited();
-  toast('Image removed');
+  toast('Removed');
   if (next && !SOLID.has(btype(next))) { ED.root.focus(); setCaret(next, 0); }
 }
 
@@ -2067,6 +2128,7 @@ const Slash = {
     { type: 'ol', name: 'Numbered list', desc: 'Create a list with numbering.', icn: 'numbers', k: 'numbered list number ol ordered' },
     { type: 'table', name: 'Table', desc: 'Add a simple table.', icn: 'table', k: 'table grid rows columns spreadsheet' },
     { type: 'img', name: 'Image', desc: 'Add photos from your gallery.', icn: 'image', k: 'image photo picture gallery' },
+    { type: 'media', name: 'Video or sound', desc: 'Add a video or sound clip.', icn: 'play', k: 'video sound audio music voice recording clip movie' },
     { type: 'quote', name: 'Quote', desc: 'Capture a quote.', icn: 'quote', k: 'quote blockquote citation' },
     { type: 'hr', name: 'Divider', desc: 'Visually divide blocks.', icn: 'divider', k: 'divider line hr separator rule' }
   ],
@@ -2109,6 +2171,7 @@ const Slash = {
     if (!b) return;
     if (mode === 'slash') { b.textContent = ''; b.append(h('br')); setCaret(b, 0); }
     if (it.type === 'img') { addImage(b); return; }
+    if (it.type === 'media') { addMedia(b); return; }
     if (it.type === 'table') { insertTable(b); return; }
     ED.setType(b, it.type);
   }
@@ -2283,6 +2346,7 @@ function noteModel(n) {
       continue;
     }
     if (el.classList.contains('img')) { blocks.push({ type: 'img', img: { id: el.dataset.img, w: +el.dataset.w || 100, pw: +el.dataset.pw || 4, ph: +el.dataset.ph || 3 } }); continue; }
+    if (el.classList.contains('media')) { blocks.push({ type: 'p', runs: [{ t: el.dataset.kind === 'audio' ? '[Sound]' : '[Video]' }] }); continue; }
     const t = btype(el);
     if (t === 'hr') { blocks.push({ type: 'hr' }); continue; }
     blocks.push({ type: t, checked: el.getAttribute('data-checked') === 'true', runs: trimRuns(runsOf(el, {})) });
@@ -2318,6 +2382,7 @@ async function buildPrintHtml(notes) {
       const src = await loadImage(im.dataset.img);
       if (src) { const img = document.createElement('img'); img.src = src; img.style.width = (+im.dataset.w || 100) + '%'; im.append(img); }
     }
+    for (const m of d.querySelectorAll('.media')) m.textContent = m.dataset.kind === 'audio' ? '[Sound]' : '[Video]';
     parts.push('<article><h1 class="title">' + escHtml((n.icon ? n.icon + ' ' : '') + (n.title || 'Untitled')) + '</h1>' + d.innerHTML + '</article>');
   }
   let colours = '';
@@ -2433,6 +2498,7 @@ function transferPin() {
       const r = await api('prepareTransfer', pin);
       if (!r.ok) return authError(r);
       S.xfer = { step: 'connect', bytes: r.bytes, images: r.images };
+      if (r.media) toast(r.media + (r.media === 1 ? ' video or sound stays' : ' videos and sounds stay') + ' on this PC: the phone app shows pictures only');
       try { Bridge.setTransferMode(true); } catch (e) {}
       renderTransfer();
       showScreen('transfer', true);
@@ -2646,7 +2712,7 @@ function boot() {
   $('#imgDone').onclick = deselectImage;
   document.addEventListener('pointerdown', e => {
     if (!S.selImg) return;
-    if (e.target.closest && (e.target.closest('#imgbar') || e.target.closest('.img') === S.selImg)) return;
+    if (e.target.closest && (e.target.closest('#imgbar') || e.target.closest('.img,.media') === S.selImg)) return;
     deselectImage();
   }, true);
 

@@ -46,7 +46,7 @@ namespace LocalNote
     /// </summary>
     sealed class Vault
     {
-        static readonly byte[] MAGIC = Encoding.ASCII.GetBytes("PNV1"), IMG_MAGIC = Encoding.ASCII.GetBytes("PNI1"), LOG_MAGIC = Encoding.ASCII.GetBytes("PNL1");
+        static readonly byte[] MAGIC = Encoding.ASCII.GetBytes("PNV1"), IMG_MAGIC = Encoding.ASCII.GetBytes("PNI1"), MEDIA_MAGIC = Encoding.ASCII.GetBytes("PNM1"), LOG_MAGIC = Encoding.ASCII.GetBytes("PNL1");
         /// <summary>The log's TPM key, one per data folder: Tpm.Create overwrites by name, so a shared name let a second vault clobber it.</summary>
         internal readonly string LogKeyName;
         const int MAX_LOG = 300;
@@ -362,6 +362,7 @@ namespace LocalNote
                     }
                 }
                 else if (p.Mode == MODE_PIN_ONLY) inner = p.Wrapped;
+                else if (p.Mode == 3) throw new KeystoreException("hello_vault"); // locked with Windows Hello by 0.6.0 (withdrawn in 0.7.0): left untouched
                 else throw new KeystoreException("keystore"); // e.g. an Android-keystore vault copied over by hand
                 try { return AesGcm.Decrypt(pinKey, Bytes.Slice(inner, 0, 12), MAGIC, inner, 12); }
                 catch (AesGcm.TagMismatch) { throw new WrongPinException(); }
@@ -480,7 +481,8 @@ namespace LocalNote
             Parsed p = Parse(File.ReadAllBytes(file));
             if (p.Kdf.Legacy) return JObj.Err("upgrade_first");
             byte[] plain = DecryptBody(dataKey, p);
-            var ids = ImageFiles().Select(f => Path.GetFileNameWithoutExtension(f)).ToList();
+            var all = ImageFiles().ToList();
+            var ids = all.Where(f => !IsMedia(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList(); // the phone app shows pictures only: clips stay here
             var meta = new JObj().Put("device", Device()).Put("created", NowMs()).Put("app", "1.3").Put("theme", ThemePref()).Put("images", ids.Count);
             DeleteTransferFiles();
             Directory.CreateDirectory(transferDir);
@@ -493,7 +495,7 @@ namespace LocalNote
             finally { Bytes.Wipe(plain); }
             transferFile = output;
             Log("Transfer file created");
-            return JObj.Ok().Put("bytes", new FileInfo(output).Length).Put("images", ids.Count);
+            return JObj.Ok().Put("bytes", new FileInfo(output).Length).Put("images", ids.Count).Put("media", all.Count - ids.Count);
         }
 
         /// <summary>Saves the transfer file and a copy of this app into a folder the person picked (USB stick, another drive…).</summary>
@@ -754,26 +756,69 @@ namespace LocalNote
         public static bool ValidImageId(string id) { return id != null && Regex.IsMatch(id, "^[0-9a-f]{16}\\z"); }
 
         /// <summary>Images live in images\&lt;id&gt;.bin, each encrypted with the same data key as the notes.</summary>
-        public byte[] ReadImage(string id)
+        /// Videos and sounds live beside them as the same kind of file, marked PNM1 (the mark is also in the authenticated data, so one can't pass for the other).
+        public byte[] ReadImage(string id) { return ReadBlob(id, IMG_MAGIC); }
+
+        byte[] ReadBlob(string id, byte[] magic)
         {
             if (dataKey == null) throw new InvalidOperationException("locked");
             if (!ValidImageId(id)) throw new IOException("bad id");
             byte[] all = File.ReadAllBytes(Path.Combine(imgDir, id + ".bin"));
-            if (all.Length < 32 || !Bytes.StartsWith(all, IMG_MAGIC)) throw new IOException("not an image file");
-            return AesGcm.Decrypt(dataKey, Bytes.Slice(all, 4, 12), Bytes.Concat(IMG_MAGIC, Encoding.ASCII.GetBytes(id)), all, 16);
+            if (all.Length < 32 || !Bytes.StartsWith(all, magic)) throw new IOException("wrong kind of file");
+            return AesGcm.Decrypt(dataKey, Bytes.Slice(all, 4, 12), Bytes.Concat(magic, Encoding.ASCII.GetBytes(id)), all, 16);
         }
 
-        string StoreImage(byte[] plain) { return StoreImage(Rand.Hex(Rand.Bytes(8)), plain); }
+        static bool IsMedia(string f)
+        {
+            var m = new byte[4];
+            try { using (var fs = File.OpenRead(f)) return fs.Read(m, 0, 4) == 4 && Bytes.StartsWith(m, MEDIA_MAGIC); } catch { return false; }
+        }
 
-        string StoreImage(string id, byte[] plain)
+        string StoreImage(byte[] plain) { return StoreBlob(Rand.Hex(Rand.Bytes(8)), plain, IMG_MAGIC); }
+
+        string StoreImage(string id, byte[] plain) { return StoreBlob(id, plain, IMG_MAGIC); }
+
+        string StoreBlob(string id, byte[] plain, byte[] magic)
         {
             if (dataKey == null) throw new InvalidOperationException("locked");
             if (!ValidImageId(id)) throw new IOException("bad id");
             AppGuard.DataWrite(Dir, () => { Directory.CreateDirectory(imgDir); AppGuard.ProtectDir(imgDir); });
             byte[] iv = Rand.Bytes(12);
-            byte[] ct = AesGcm.Encrypt(dataKey, iv, Bytes.Concat(IMG_MAGIC, Encoding.ASCII.GetBytes(id)), plain);
-            Commit(Path.Combine(imgDir, id + ".bin"), Bytes.Concat(IMG_MAGIC, iv, ct));
+            byte[] ct = AesGcm.Encrypt(dataKey, iv, Bytes.Concat(magic, Encoding.ASCII.GetBytes(id)), plain);
+            Commit(Path.Combine(imgDir, id + ".bin"), Bytes.Concat(magic, iv, ct));
             return id;
+        }
+
+        /// <summary>A clip for the player, decrypted on the vault's own thread; null if locked or unreadable.</summary>
+        public System.Threading.Tasks.Task<byte[]> ReadMediaAsync(string id)
+        {
+            var t = new System.Threading.Tasks.TaskCompletionSource<byte[]>();
+            Post(() => { try { t.SetResult(ReadBlob(id, MEDIA_MAGIC)); } catch { t.SetResult(null); } });
+            return t.Task;
+        }
+
+        /// <summary>Reads picked videos and sounds, strips their metadata (see Media), encrypts and stores them.</summary>
+        public void AddMedia(IList<string> paths)
+        {
+            Post(() =>
+            {
+                var sb = new StringBuilder("[");
+                int failed = 0;
+                foreach (var p in paths)
+                {
+                    try
+                    {
+                        if (dataKey == null || new FileInfo(p).Length > Media.MAX_BYTES) { failed++; continue; }
+                        string kind;
+                        byte[] clean = Media.Clean(File.ReadAllBytes(p), Path.GetExtension(p), out kind);
+                        string id = StoreBlob(Rand.Hex(Rand.Bytes(8)), clean, MEDIA_MAGIC);
+                        if (sb.Length > 1) sb.Append(',');
+                        sb.Append("{\"id\":\"").Append(id).Append("\",\"kind\":\"").Append(kind).Append("\",\"size\":").Append(clean.Length + 32).Append('}');
+                    }
+                    catch { failed++; }
+                }
+                host.Notify("__mediaAdded", sb.Append(']').ToString(), failed);
+            });
         }
 
         /// <summary>Reads picked photos, shrinks them to at most 1600px, encrypts and stores them.</summary>

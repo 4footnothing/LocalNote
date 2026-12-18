@@ -127,7 +127,7 @@ namespace LocalNote
                 web.AllowExternalDrop = false;
                 web.DefaultBackgroundColor = BackColor;
                 w.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
-                w.WebResourceRequested += (o, a) => a.Response = Serve(env, a.Request.Uri, false);
+                w.WebResourceRequested += (o, a) => { if (a.Request.Uri.StartsWith(MediaUrl)) ServeMedia(env, a); else a.Response = Serve(env, a.Request.Uri, false); };
                 w.NavigationStarting += (o, a) => { if (a.Uri != AppUrl) a.Cancel = true; };
                 w.FrameNavigationStarting += (o, a) => a.Cancel = true;
                 w.NewWindowRequested += (o, a) => a.Handled = true;
@@ -189,6 +189,33 @@ namespace LocalNote
             return env.CreateWebResourceResponse(new MemoryStream(new byte[0]), 403, "Blocked", "Content-Type: text/plain");
         }
 
+        const string MediaUrl = Host + "media/";
+
+        /// <summary>Feeds a video or sound to the player from memory (never through a file or the cache), with byte ranges so seeking works.</summary>
+        async void ServeMedia(CoreWebView2Environment env, CoreWebView2WebResourceRequestedEventArgs a)
+        {
+            var d = a.GetDeferral();
+            try
+            {
+                byte[] m = await vault.ReadMediaAsync(a.Request.Uri.Substring(MediaUrl.Length)); // back on the UI thread after this
+                if (m == null) { a.Response = env.CreateWebResourceResponse(new MemoryStream(new byte[0]), 404, "Not found", "Content-Type: text/plain"); return; }
+                long from = 0, to = m.Length - 1;
+                var h = a.Request.Headers;
+                var r = System.Text.RegularExpressions.Regex.Match(h.Contains("Range") ? h.GetHeader("Range") : "", @"^bytes=(\d+)-(\d*)$");
+                if (r.Success)
+                {
+                    from = long.Parse(r.Groups[1].Value);
+                    if (r.Groups[2].Value != "") to = Math.Min(to, long.Parse(r.Groups[2].Value));
+                    if (from > to) { a.Response = env.CreateWebResourceResponse(new MemoryStream(new byte[0]), 416, "Range Not Satisfiable", "Content-Range: bytes */" + m.Length); return; }
+                }
+                string headers = "Content-Type: " + Media.Mime(m) + "\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nContent-Length: " + (to - from + 1)
+                    + (r.Success ? "\r\nContent-Range: bytes " + from + "-" + to + "/" + m.Length : "");
+                a.Response = env.CreateWebResourceResponse(new MemoryStream(m, (int)from, (int)(to - from + 1), false), r.Success ? 206 : 200, r.Success ? "Partial Content" : "OK", headers);
+            }
+            catch { a.Response = env.CreateWebResourceResponse(new MemoryStream(new byte[0]), 403, "Blocked", "Content-Type: text/plain"); }
+            finally { d.Complete(); }
+        }
+
         /// <summary>The page talks to window.VaultBridge exactly as on Android; this recreates it over WebView2 messages.</summary>
         string Shim()
         {
@@ -227,6 +254,7 @@ namespace LocalNote
     isSystemDark: () => st.sysDark,
     pickFiles: () => post({ t: 'pickFiles' }),
     pickImages: () => post({ t: 'pickImages' }),
+    pickMedia: () => post({ t: 'pickMedia' }),
     pickTransfer: () => post({ t: 'pickTransfer' }),
     setTransferMode: on => post({ t: 'transferMode', v: !!on }),
     win: (t, v) => post({ t: t, v: v })
@@ -270,6 +298,12 @@ namespace LocalNote
                     {
                         var p = Pick("Choose pictures", "Pictures (*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff)|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.tif;*.tiff|All files (*.*)|*.*", true);
                         if (p != null) vault.AddImages(p.Take(10).ToList());
+                        break;
+                    }
+                case "pickMedia":
+                    {
+                        var p = Pick("Choose videos or sounds", Media.FILTER + "|All files (*.*)|*.*", true);
+                        if (p != null) vault.AddMedia(p.Take(5).ToList());
                         break;
                     }
                 case "pickTransfer":
