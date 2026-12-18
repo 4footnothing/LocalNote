@@ -61,7 +61,15 @@ A copy of the exe never carries notes. Opening a copy says so.
 
 ## Changes
 
-**17 December 2026**
+Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag and a GitHub release.
+
+**0.2.3, 18 December 2026**
+- The exe's version number follows this scheme (it said 1.3.0.0, carried over from the Android app).
+
+**0.2.2, 18 December 2026**
+- UI Automation: the note list, and the note you're typing in, are now hidden from other programs too (F17 in SECURITY.md). Only a title or search box with focus still shows its text.
+
+**0.1.0 – 0.2.1, 17 December 2026**
 - Activity log: its TPM key was shared by every LocalNote vault on the PC, and creating a key replaces one with the same name. A second vault (the test suite was enough) left the app unable to read its log, and it silently stopped logging. Each data folder now has its own log key, and a log whose key is gone starts again.
 - Settings › Change PIN said "6-digit"; PINs are 10 digits.
 - Security audit (see [SECURITY.md](SECURITY.md)): page hidden from UI Automation, private clipboard, 5-minute idle lock, no crash reports, no files can be added to the app folder.
