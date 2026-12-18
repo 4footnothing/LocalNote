@@ -1584,6 +1584,7 @@ const ED = {
     const c = this.root.cloneNode(true);
     for (const im of c.querySelectorAll('.img')) { im.textContent = ''; im.removeAttribute('contenteditable'); im.className = 'img'; }
     for (const el of c.querySelectorAll('[style]')) el.removeAttribute('style');
+    for (const el of c.querySelectorAll('[aria-hidden]')) el.removeAttribute('aria-hidden'); // set by the host's UIA hiding, not note content
     return c.innerHTML;
   },
   isEmptyDoc() { return this.root.textContent.trim() === '' && !this.root.querySelector('hr,table,.img'); },

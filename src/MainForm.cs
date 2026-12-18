@@ -190,18 +190,23 @@ namespace LocalNote
             if (launch == AppGuard.Launch.Copy) win["original"] = AppGuard.RegisteredExe();
             win["path"] = AppGuard.ExePath;
             var st = new Dictionary<string, object> { { "theme", vault.ThemePref() }, { "sysDark", SysDark() }, { "win", win } };
-            // Partial UI Automation hiding: aria-hidden on every top-level element. NOTE (F17): this reliably hides the lock
-            // screen and non-interactive content, but Chromium keeps focusable content (the unlocked note list's cards/buttons)
-            // in the accessibility tree despite an aria-hidden ancestor, so note titles/previews still leak to UIA while unlocked.
-            // A complete fix is unresolved: the page's UIA provider is served by the browser process (not subclassable from here)
-            // and WebView2 ignores --disable-renderer-accessibility once a client attaches. The test build (-E2E) skips this so UI tests can read the page.
+            // Keep the page out of UI Automation (F17) with aria-hidden, re-applied on every DOM change and focus change.
+            // Chromium ignores aria-hidden on an ancestor of the focused element (the whole editor screen leaked while
+            // typing), so the focus path stays un-hidden and everything beside it is hidden, at every level, including the
+            // focused element's own children (the editor's text blocks). Attributes are re-set each time: deep content
+            // rendered under an already-hidden element stays exposed until the attribute is set again. Only the focused
+            // element's own direct text can still show (a focused title box's value). The test build (-E2E) skips all this
+            // so UI tests can read the page.
 #if E2E
             const string hide = "";
 #else
-            const string hide = @"document.addEventListener('DOMContentLoaded', () => {
-    const hideAll = () => { for (const el of document.body.children) el.setAttribute('aria-hidden', 'true'); };
-    hideAll(); new MutationObserver(hideAll).observe(document.body, { childList: true });
-  });
+            const string hide = @"const hideAll = () => {
+    const path = new Set(); for (let n = document.activeElement; n; n = n.parentElement) path.add(n);
+    const walk = p => { for (const el of p.children) if (path.has(el)) { el.removeAttribute('aria-hidden'); walk(el); } else el.setAttribute('aria-hidden', 'true'); };
+    walk(document.body);
+  };
+  document.addEventListener('DOMContentLoaded', () => { hideAll(); new MutationObserver(hideAll).observe(document.body, { childList: true, subtree: true, characterData: true }); });
+  document.addEventListener('focusin', hideAll); document.addEventListener('focusout', hideAll);
   ";
 #endif
             return @"(() => {
