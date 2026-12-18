@@ -39,6 +39,7 @@ static class Tests
             Argon();
             TransferInterop();
             ImporterParity(samples);
+        ImporterHostile();
             ExporterParity();
             VaultLifecycle();
             Protection();
@@ -137,6 +138,27 @@ static class Tests
         return string.Join("|", notes) + "#" + string.Join("|", skipped);
     }
 
+    // Hostile imports from the fuzzing pass: these crashed (stack overflow) or hung the app before the fix.
+    static void ImporterHostile()
+    {
+        Func<string, byte[], byte[]> zip = (name, data) =>
+        {
+            var ms = new MemoryStream();
+            using (var z = new ZipArchive(ms, ZipArchiveMode.Create, true)) using (var s = z.CreateEntry(name).Open()) s.Write(data, 0, data.Length);
+            return ms.ToArray();
+        };
+        string deep = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>" + string.Concat(Enumerable.Repeat("<w:tbl>", 100000))
+            + "<w:p><w:r><w:t>x</w:t></w:r></w:p>" + string.Concat(Enumerable.Repeat("</w:tbl>", 100000)) + "</w:body></w:document>";
+        bool ok = false;
+        var t = new Thread(() => { var r = new Importer.Result(); Importer.ParseFile("deep.docx", zip("word/document.xml", Encoding.UTF8.GetBytes(deep)), r); ok = r.Notes.Count == 0 && r.Skipped.Count == 1; });
+        t.Start(); t.Join(); // a regression would kill the whole test run here (stack overflow can't be caught)
+        Check(ok, "Import: a .docx nested 100,000 levels deep is refused, not a crash");
+        var sw = Stopwatch.StartNew(); var r2 = new Importer.Result();
+        Importer.ParseFile("z.zip", zip(new string('-', 60000) + "1.txt", Encoding.UTF8.GetBytes("hello")), r2);
+        Importer.ParseFile("z.zip", zip(new string(' ', 60000) + "x.txt", Encoding.UTF8.GetBytes("hello")), r2);
+        Check(r2.Notes.Count == 2 && sw.ElapsedMilliseconds < 5000, "Import: 60,000-character file names import in " + sw.ElapsedMilliseconds + " ms (hung for over 90 s before)");
+    }
+
     static void ImporterParity(string samples)
     {
         var expected = Sections(Java("import", samples));
@@ -207,7 +229,7 @@ static class Tests
         public string WaitEvent(string prefix) { for (int i = 0; i < 600; i++) { lock (this) { var e = Events.FirstOrDefault(x => x.StartsWith(prefix)); if (e != null) { Events.Remove(e); return e; } } signal.WaitOne(100); } return null; }
         public void SaveFile(string n, string m) { } public void PrintHtml(string t, string h) { } public void PickTransferFolder() { }
         public void SetTransferMode(bool on) { } public void ThemeChanged(string p) { } public void MoveApp() { } public void DeleteApp() { }
-        public void FileOpApproved() { Events.Add("approved"); } public void Unlocked() { Events.Add("unlocked"); }
+        public void FileOpApproved() { Events.Add("approved"); } public void Unlocked() { Events.Add("unlocked"); } public void Relocked() { Events.Add("relocked"); }
     }
 
     static int seq;

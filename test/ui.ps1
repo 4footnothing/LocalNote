@@ -35,6 +35,12 @@ function Enter-Pin {
   }
 }
 
+# Points the helpers at the running test install (its process changes each time the app locks and restarts). Returns $true if found.
+function Find-App([string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
+  for ($i = 0; $i -lt 40; $i++) { $a = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1; if ($a) { Use-App $a.Id; return $true }; Start-Sleep -Milliseconds 500 }
+  $false
+}
+
 # Installs a fresh copy of the test build in $Dir, creates the PIN and leaves the notes open. Returns $true when ready.
 function Install-App([string]$Exe = "$PSScriptRoot\..\out\e2e\LocalNote.exe", [string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
   if (-not (Test-Path $Exe)) { "  no test build at $Exe (run .\build.ps1 -E2E)" | Out-Host; return $false }
@@ -49,12 +55,13 @@ function Install-App([string]$Exe = "$PSScriptRoot\..\out\e2e\LocalNote.exe", [s
 
 # Settings > Delete app (are-you-sure, DELETE, PIN) on the app Use-App points at, then removes the empty test folder.
 function Remove-App([string]$Dir = "$env:USERPROFILE\PN-e2e-test") {
+  if ($script:proc.HasExited) { Find-App $Dir | Out-Null } # the app restarts itself after every lock
   if ((Names) -contains 'Enter PIN') { if (-not ((Enter-Pin) -and (Wait-Text 'Settings' 60))) { return $false } }
   try { Click 'Back' } catch {}; Start-Sleep 1; Click 'Settings'; Start-Sleep 1
   Inv (Buttons | Where-Object { $_.Current.Name -like 'Delete app*' } | Select-Object -First 1)
   if (-not (Wait-Text 'Delete LocalNote?' 10)) { return $false }
-  $script:root.FindFirst($TA, (Cond ([Windows.Automation.ControlType]::Edit))).SetFocus(); Start-Sleep -Milliseconds 300
-  [Windows.Forms.SendKeys]::SendWait('DELETE'); Start-Sleep -Milliseconds 500
+  # set through UI Automation: SendKeys only reaches the window when it has the keyboard focus
+  $script:root.FindFirst($TA, (Cond ([Windows.Automation.ControlType]::Edit))).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('DELETE'); Start-Sleep -Milliseconds 500
   Inv (Buttons | Where-Object { $_.Current.Name -eq 'Delete app' } | Select-Object -Last 1)
   if (-not ((Wait-Text 'To delete LocalNote and all its notes.' 10) -and (Enter-Pin))) { return $false }
   $script:proc.WaitForExit(30000) | Out-Null; Start-Sleep 6

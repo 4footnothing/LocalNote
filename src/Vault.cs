@@ -31,6 +31,8 @@ namespace LocalNote
         void DeleteApp();
         void FileOpApproved();
         void Unlocked();
+        /// <summary>The vault locked after being unlocked: the PIN and notes may linger in this process's memory.</summary>
+        void Relocked();
     }
 
     /// <summary>
@@ -142,14 +144,17 @@ namespace LocalNote
             });
         }
 
-        public void LockAsync() { Post(LockNow); }
+        public void LockAsync() { Post(() => { if (LockNow()) host.Relocked(); }); }
 
-        void LockNow()
+        /// <summary>Drops the key. True if it was unlocked.</summary>
+        bool LockNow()
         {
+            bool was = dataKey != null;
             Bytes.Wipe(dataKey);
             dataKey = null; header = null;
             DeleteTransferFiles();
             host.SetTransferMode(false);
+            return was;
         }
 
         void DeleteTransferFiles()
@@ -216,7 +221,7 @@ namespace LocalNote
                         TransferPickedNow(got, Path.GetFileName(got));
                         return JObj.Ok();
                     }
-                case "lock": LockNow(); return JObj.Ok();
+                case "lock": if (LockNow()) host.Relocked(); return JObj.Ok();
                 case "erase": Erase(); return JObj.Ok();
                 case "takeImport":
                     {

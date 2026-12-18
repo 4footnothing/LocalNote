@@ -16,7 +16,7 @@ namespace LocalNote
     static class Importer
     {
         public const int MAX_FILE_BYTES = 20 * 1024 * 1024;
-        const int MAX_UNZIPPED_BYTES = 60 * 1024 * 1024, MAX_ZIP_ENTRIES = 2000;
+        const int MAX_UNZIPPED_BYTES = 60 * 1024 * 1024, MAX_ZIP_ENTRIES = 2000, MAX_XML_DEPTH = 256, MAX_NAME = 255;
         const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
         const string JWS = "[ \\t\\n\\x0B\\f\\r]"; // Java's \s
 
@@ -156,6 +156,8 @@ namespace LocalNote
 
         static void Finish(Result r, Note n, string fileName, bool fromTextFile)
         {
+            // Zip entry names can be 64 KB long, and the title regexes backtrack: a 60,000-character name hung the app (>90 s).
+            if (fileName.Length > MAX_NAME) fileName = fileName.Substring(fileName.Length - MAX_NAME);
             string bse = fileName.Substring(fileName.LastIndexOf('/') + 1);
             int dot = bse.LastIndexOf('.');
             if (dot > 0 && bse.Length - dot <= 6) bse = bse.Substring(0, dot);
@@ -302,8 +304,12 @@ namespace LocalNote
         {
             string head = Encoding.GetEncoding(28591).GetString(data, 0, Math.Min(data.Length, 2048));
             if (head.Contains("<!DOCTYPE") || head.Contains("<!ENTITY")) throw new IOException("DTD not allowed");
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+            // Walk() and Collect() recurse per element level, and a stack overflow kills the app (.NET can't catch it):
+            // a few-KB crafted .docx with 100,000 nested tags did. Real Word files nest a few dozen levels at most.
+            using (var r = XmlReader.Create(new MemoryStream(data), settings)) while (r.Read()) if (r.Depth > MAX_XML_DEPTH) throw new IOException("nested too deeply");
             var doc = new XmlDocument { XmlResolver = null, PreserveWhitespace = true };
-            using (var r = XmlReader.Create(new MemoryStream(data), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+            using (var r = XmlReader.Create(new MemoryStream(data), settings))
                 doc.Load(r);
             return doc;
         }

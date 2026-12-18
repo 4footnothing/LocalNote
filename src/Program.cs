@@ -15,8 +15,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("LocalNote")]
 #endif
 [assembly: AssemblyProduct("LocalNote")]
-[assembly: AssemblyVersion("0.2.3.0")]
-[assembly: AssemblyFileVersion("0.2.3.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyFileVersion("0.3.0.0")]
 
 namespace LocalNote
 {
@@ -35,6 +35,11 @@ namespace LocalNote
         static int Main(string[] args)
         {
             AppGuard.HardenProcess(); // first, before anything loads a DLL (best effort: Windows 10+ always supports it)
+            // WebView2 takes settings from environment variables that any program running as you can set (HKCU\Environment):
+            // extra browser arguments such as --remote-debugging-port (verified: it opened the unlocked page to DevTools),
+            // another browser folder or profile. None of them is for us, so drop them all before WebView2 starts.
+            foreach (string k in Environment.GetEnvironmentVariables().Keys.Cast<string>().ToList())
+                if (k.StartsWith("WEBVIEW2_", StringComparison.OrdinalIgnoreCase) || k.StartsWith("COREWEBVIEW2_", StringComparison.OrdinalIgnoreCase)) Environment.SetEnvironmentVariable(k, null);
             // The WebView2 assemblies travel inside the exe, so the app stays a single file you can move around.
             AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
             {
@@ -51,11 +56,18 @@ namespace LocalNote
         [MethodImpl(MethodImplOptions.NoInlining)]
         static int Run(string[] args)
         {
-            string[] approve = null;
+            string[] approve = null, relaunch = null;
             var files = new List<string>();
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--approve" && i + 3 < args.Length) { approve = new[] { args[i + 1], args[i + 2], args[i + 3] }; i += 3; }
+                else if (args[i] == "--relaunch" && i + 4 < args.Length)
+                {
+                    // The previous window locked and handed over (see MainForm.Relaunch): wait until it has gone, so its memory is freed and its single-instance mutex released.
+                    relaunch = new[] { args[i + 2], args[i + 3], args[i + 4] };
+                    try { using (var p = Process.GetProcessById(int.Parse(args[i + 1]))) p.WaitForExit(30000); } catch { }
+                    i += 4;
+                }
                 else if (args[i] == "--cleanup" && i + 2 < args.Length)
                 {
                     int pid = int.Parse(args[i + 1]); string old = args[i + 2]; i += 2;
@@ -86,6 +98,7 @@ namespace LocalNote
                 AppGuard.RegisterCopyHook();
                 AppGuard.ExcludeFromCrashReports();
                 var form = new MainForm(launch, null, launch == AppGuard.Launch.Copy ? null : files);
+                if (relaunch != null) form.Restore(relaunch[0], relaunch[1], relaunch[2] == "1");
                 var quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEvent);
                 new Thread(() => { quit.WaitOne(); try { form.BeginInvoke((Action)(() => form.Close())); } catch { } }) { IsBackground = true }.Start();
                 Application.Run(form);

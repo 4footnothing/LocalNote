@@ -28,6 +28,7 @@ namespace LocalNote
         [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public int cbSize; public uint dwTime; }
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+        [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
         const int IDLE_LOCK_MS = 5 * 60 * 1000, BACKGROUND_LOCK_MS = 60 * 1000, CLIPBOARD_CLEAR_MS = 60 * 1000;
         static readonly int MyPid = System.Diagnostics.Process.GetCurrentProcess().Id;
         [StructLayout(LayoutKind.Sequential)] struct COPYDATASTRUCT { public IntPtr dwData; public int cbData; public IntPtr lpData; }
@@ -46,7 +47,7 @@ namespace LocalNote
         readonly List<string> startupImports;
         byte[] page;
         string printHtml;
-        bool closingForReal, transferMode;
+        bool closingForReal, transferMode, quietStart;
         public int ExitCode = 1;
 
         public MainForm(AppGuard.Launch launch, string[] approve, List<string> imports)
@@ -103,11 +104,13 @@ namespace LocalNote
                 page = AppGuard.Resource("LocalNote.index.html");
                 var opts = new CoreWebView2EnvironmentOptions
                 {
+                    IsCustomCrashReportingEnabled = true, // a renderer dump can hold note text: never send it to Microsoft (the default follows Windows' diagnostic setting)
                     // No background traffic: no SmartScreen lookups, component updates, crash uploads or "suggestions".
                     AdditionalBrowserArguments = "--disable-features=msSmartScreenProtection,AutofillServerCommunication,msEdgeTranslate,msReadAloud,SpareRendererForSitePerProcess " +
                         "--disable-background-networking --disable-component-update --disable-breakpad --no-pings --disable-sync --disable-domain-reliability --disable-gpu-shader-disk-cache"
                 };
                 var env = await CoreWebView2Environment.CreateAsync(null, AppGuard.WebDir, opts);
+                try { foreach (var f in Directory.GetFiles(env.FailureReportFolderPath, "*", SearchOption.AllDirectories)) File.Delete(f); } catch { } // and don't keep earlier dumps on disk
                 var co = env.CreateCoreWebView2ControllerOptions();
                 co.IsInPrivateModeEnabled = true; // nothing (cache, storage, history) is written to disk
                 await web.EnsureCoreWebView2Async(env, co);
@@ -404,6 +407,37 @@ namespace LocalNote
         }
 
         // ---------------------------------------------------------------- locking
+
+        /// <summary>
+        /// Locked after an unlock. The PIN and note text may still be in this process's and WebView2's memory (strings
+        /// can't be wiped; measured: the PIN was still there 15 s after locking). Start a fresh copy, which opens locked
+        /// in the same place, and exit: Windows frees this process's memory, so nothing is left for a memory scraper.
+        /// </summary>
+        public void Relocked() { Ui(Relaunch); }
+
+        void Relaunch()
+        {
+            if (closingForReal || approve != null || IsDisposed) return;
+            if (!IsWindowEnabled(Handle)) { var t = new System.Windows.Forms.Timer { Interval = 2000 }; t.Tick += (s, e) => { t.Dispose(); Relaunch(); }; t.Start(); return; } // one of our dialogs is open
+            int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            string state = WindowState == FormWindowState.Minimized ? "min" : WindowState == FormWindowState.Maximized ? "max" : "normal";
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppGuard.ExePath, "--relaunch " + MyPid + " " + state + " " + b.X + "," + b.Y + "," + b.Width + "," + b.Height + " " + (pid == MyPid ? "1" : "0")) { UseShellExecute = false }); }
+            catch { return; } // stay open (locked) rather than vanish
+            closingForReal = true; Close();
+        }
+
+        /// <summary>Puts a relaunched window where the previous one was, without taking the focus if that one didn't have it.</summary>
+        public void Restore(string state, string bounds, bool front)
+        {
+            int[] p; try { p = bounds.Split(',').Select(int.Parse).ToArray(); } catch { p = new int[0]; }
+            var r = p.Length == 4 ? new Rectangle(p[0], p[1], p[2], p[3]) : Rectangle.Empty;
+            if (Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(r))) { StartPosition = FormStartPosition.Manual; Bounds = r; }
+            WindowState = state == "min" ? FormWindowState.Minimized : state == "max" ? FormWindowState.Maximized : FormWindowState.Normal;
+            quietStart = !front;
+        }
+
+        protected override bool ShowWithoutActivation { get { return quietStart; } }
 
         void AppHidden()
         {

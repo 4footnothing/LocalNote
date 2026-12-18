@@ -45,13 +45,15 @@ A copy of the exe never carries notes. Opening a copy says so.
 - **Clipboard.** Text you copy or cut in the app is kept out of clipboard history (Win+V), the cloud clipboard and clipboard managers that honour Windows' privacy flag. It's cleared after a minute, or when the app locks, unless you've copied something else since.
 - **Walking away.** The app locks after 5 minutes without keyboard or mouse input, after about a minute behind another program's window, and also when it's minimised or closed, when Windows locks, and when the PC sleeps.
 - **Code injected into the app.** Only Microsoft-signed DLLs can load into it, and Windows' legacy injection points (global hook DLLs, AppInit_DLLs) are switched off for it. Third-party Explorer add-ons don't show in its file dialogs as a result.
-- **Crash reports.** The app is excluded from Windows Error Reporting, so a crash dump can't carry the unlocked key or note text.
+- **Memory after locking.** When the app locks after being unlocked, it restarts itself (the window comes back locked, in the same place), so the PIN and note text aren't left in memory for a program that reads it later.
+- **Launch settings.** WebView2 settings that other programs can plant in your environment (a remote-debugging port, another browser folder) are ignored.
+- **Crash reports.** The app is excluded from Windows Error Reporting, and WebView2 crash data is never sent to Microsoft and is deleted at start, so a crash dump can't carry the unlocked key or note text off the PC.
 - **Move / delete.** Folder permissions deny deleting or moving the app and its data, and adding files next to the exe (so no DLL can be planted there). An Explorer add-in asks "are you sure?" and for the PIN. A moved app asks for the PIN before it opens the notes.
 
 ## Limits (honest)
 
 - An attacker with **admin rights** can't read your notes, but can still **delete** them or change folder permissions. Nothing in user space can stop an admin from destroying files.
-- **Kernel-level** keyloggers and screen grabbers, or malware running while the app is **unlocked** (it can read memory), are out of reach for any normal app.
+- **Kernel-level** keyloggers and screen grabbers, or malware running while the app is **unlocked** (it can read memory), are out of reach for any normal app. While the app is locked, nothing secret is left in its memory.
 - `move` in a command prompt within the same drive skips the Explorer add-in. The app then sees it was moved and asks for the PIN before opening.
 - Windows' file dialogs (choose files, save export) aren't hidden from capture. They show file names, not notes.
 - Wrong PINs count toward the TPM anti-guessing limit that **Windows Hello PIN sign-in shares**. After several wrong PINs, both pause for a while.
@@ -62,6 +64,12 @@ A copy of the exe never carries notes. Opening a copy says so.
 ## Changes
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag and a GitHub release.
+
+**0.3.0, 18 December 2026** (security review: code review, fuzzing and live attacks; F18–F25 in SECURITY.md)
+- The app restarts itself when it locks after an unlock, so the PIN and notes don't stay in memory. Before, the PIN was still in memory 15 seconds after locking.
+- WebView2 settings from environment variables are ignored. Before, a program running as you could set one that opened the unlocked page to remote debugging.
+- A crafted Word file could crash the app, and a zip with a very long file name could freeze it. Both are refused now.
+- WebView2 crash data is never sent to Microsoft, and leftover crash dumps are deleted.
 
 **0.2.3, 18 December 2026**
 - The exe's version number follows this scheme (it said 1.3.0.0, carried over from the Android app).
