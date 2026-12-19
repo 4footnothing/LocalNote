@@ -83,6 +83,7 @@ Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = upd
 - The data key is kept encrypted in memory and opened only for each operation; more Windows protections against code injection (F35).
 - PCs without a TPM: a visible notice on the lock screen, and much heavier PIN stretching, applied to older vaults at their next unlock after a checked backup (F36).
 - Settings › This PC shows BitLocker, page-file encryption and hibernation status. The data folder is excluded from Windows Search. The build prints the exe's SHA-256, published with each release.
+- A new vault starts with a plain "About LocalNote" page listing what the app does (replacing the Welcome checklist).
 
 **0.7.0, 18 December 2026**
 - Videos and sounds in notes (MP4, MOV, M4V, M4A, MP3, WAV), encrypted like pictures and stripped of location, dates and device details (F32). Photos were already stripped; that's now tested.

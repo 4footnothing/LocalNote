@@ -27,7 +27,7 @@ $out = Join-Path $root $(if ($E2E) { 'out\e2e' } else { 'out' })
 $define = @(); if ($E2E) { $define = @('/define:E2E') }
 New-Item -ItemType Directory -Force $out | Out-Null
 
-& $csc /nologo /target:library /optimize /out:"$out\LocalNote.CopyHook.dll" "$root\src\CopyHook\CopyHook.cs"
+& $csc /nologo /deterministic /target:library /optimize /out:"$out\LocalNote.CopyHook.dll" "$root\src\CopyHook\CopyHook.cs"
 if ($LASTEXITCODE) { throw 'CopyHook build failed' }
 
 $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xml.dll','System.IO.Compression.dll',
@@ -41,9 +41,10 @@ $res = @(
   "/resource:$wv\runtimes\win-x86\native\WebView2Loader.dll,WebView2Loader.x86.dll",
   "/resource:$wv\runtimes\win-arm64\native\WebView2Loader.dll,WebView2Loader.arm64.dll")
 $src = Get-ChildItem "$root\src\*.cs" | ForEach-Object { $_.FullName }
-& $csc /nologo /target:winexe /platform:anycpu /optimize /unsafe /langversion:latest /nowarn:1998 /win32manifest:"$root\app.manifest" /out:"$out\LocalNote.exe" @define @refs @res @src
+& $csc /nologo /deterministic /target:winexe /platform:anycpu /optimize /unsafe /langversion:latest /nowarn:1998 /win32manifest:"$root\app.manifest" /out:"$out\LocalNote.exe" @define @refs @res @src
 if ($LASTEXITCODE) { throw 'App build failed' }
 Remove-Item "$out\LocalNote.CopyHook.dll"
 Get-Item "$out\LocalNote.exe" | Select-Object FullName, Length
-# Published with each release, so a downloaded or long-installed exe can be checked against it (Get-FileHash LocalNote.exe).
+# Published with each release. Builds are deterministic, so building the release tag gives this same hash, and an installed
+# exe can be checked against it (Get-FileHash LocalNote.exe).
 "SHA-256: " + (Get-FileHash "$out\LocalNote.exe" -Algorithm SHA256).Hash

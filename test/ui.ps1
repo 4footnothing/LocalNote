@@ -53,7 +53,7 @@ function Install-App([string]$Exe = "$PSScriptRoot\..\out\e2e\LocalNote.exe", [s
   $app = $null; for ($i = 0; $i -lt 40 -and -not $app; $i++) { Start-Sleep -Milliseconds 500; $app = Get-Process LocalNote -ErrorAction SilentlyContinue | Where-Object { [PnWin]::ImagePath($_.Id) -eq "$Dir\LocalNote\LocalNote.exe" } | Select-Object -First 1 }
   if (-not $app) { "  installed copy didn't start" | Out-Host; return $false }
   Use-App $app.Id
-  (Wait-Text 'Create a PIN' 20) -and (Enter-Pin) -and (Wait-Text 'Confirm your PIN' 10) -and (Enter-Pin) -and (Wait-Text 'Welcome' 60)
+  (Wait-Text 'Create a PIN' 20) -and (Enter-Pin) -and (Wait-Text 'Confirm your PIN' 10) -and (Enter-Pin) -and (Wait-Text 'About LocalNote' 60)
 }
 
 # Settings > Delete app (are-you-sure, DELETE, PIN) on the app Use-App points at, then removes the empty test folder.

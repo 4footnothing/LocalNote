@@ -952,15 +952,24 @@ function initialData() {
   const now = Date.now();
   return {
     v: 1, prefs: { sort: 'edited' }, folders: [], notes: [{
-      id: uid(), icon: '👋', title: 'Welcome', created: now, updated: now, fav: true, folder: '',
-      html: '<div>Everything in here is encrypted and stays on this PC. The app never goes online.</div>' +
-        '<h2>Try these</h2>' +
-        '<div class="todo" data-checked="true">Open the app with your PIN</div>' +
-        '<div class="todo" data-checked="false">Type / on an empty line to add a heading, list, table or image</div>' +
-        '<div class="todo" data-checked="false">Select some text and tap the coloured A to colour or highlight it</div>' +
-        '<div class="todo" data-checked="false">Right-click a page to move it into a folder, export it or delete it</div>' +
-        '<div class="todo" data-checked="false">Switch between light and dark mode in Settings</div>' +
-        '<blockquote>Tip: the app locks itself when you minimise it, lock the PC or close it.</blockquote>'
+      id: uid(), icon: '', title: 'About LocalNote', created: now, updated: now, fav: false, folder: '',
+      html: '<div>LocalNote keeps encrypted notes on this PC. It never goes online.</div>' +
+        '<h2>Writing</h2>' +
+        '<ul><li>Pages with headings, lists, checklists, tables, pictures, videos and sounds (type / on an empty line)</li>' +
+        '<li>Coloured and highlighted text</li>' +
+        '<li>Folders, favourites and search</li></ul>' +
+        '<h2>Protection</h2>' +
+        '<ul><li>Notes are encrypted with a key that needs your PIN and this PC\'s security chip (TPM)</li>' +
+        '<li>Screenshots, screen sharing and recordings show nothing where this window is</li>' +
+        '<li>What you type here is kept from other programs, including keyloggers</li>' +
+        '<li>Locks when you minimise it, leave it idle, lock Windows or put the PC to sleep</li></ul>' +
+        '<h2>Moving notes</h2>' +
+        '<ul><li>Import Word (.docx) and text files</li>' +
+        '<li>Export as text, PDF or Word. Exported files are not encrypted</li>' +
+        '<li>Transfer everything to an Android phone or another PC in one encrypted file</li></ul>' +
+        '<h2>Settings</h2>' +
+        '<ul><li>Change PIN, activity log, idle lock time, emergency erase PIN, light or dark mode</li></ul>' +
+        '<div>You can edit or delete this page.</div>'
     }]
   };
 }
