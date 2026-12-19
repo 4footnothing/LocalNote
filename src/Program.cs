@@ -15,8 +15,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("LocalNote")]
 #endif
 [assembly: AssemblyProduct("LocalNote")]
-[assembly: AssemblyVersion("0.7.0.0")]
-[assembly: AssemblyFileVersion("0.7.0.0")]
+[assembly: AssemblyVersion("0.8.0.0")]
+[assembly: AssemblyFileVersion("0.8.0.0")]
 
 namespace LocalNote
 {

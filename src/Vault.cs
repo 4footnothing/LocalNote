@@ -56,22 +56,31 @@ namespace LocalNote
         const long BASE_LOCKOUT_MS = 30000L, MAX_LOCKOUT_MS = 15 * 60000L;
         public const int MODE_PIN_ONLY = 0, MODE_TPM = 2;
         public static readonly Kdf ARGON = new Kdf(KDF_ARGON2ID, ARGON_T, ARGON_M_KIB, ARGON_P, PIN_LENGTH);
+        /// <summary>
+        /// Without a TPM nothing rate-limits guesses at a copy of the files, so each guess is made 8x the memory and about
+        /// 10x the time (about 1 s on a 2020s PC, 512 MiB). Older PIN-only vaults move to it at their next unlock.
+        /// </summary>
+        public static readonly Kdf ARGON_NO_TPM = new Kdf(KDF_ARGON2ID, 4, 512 * 1024, ARGON_P, PIN_LENGTH);
+        public const int IDLE_DEFAULT_MIN = 5, IDLE_MAX_MIN = 15;
+        static readonly byte[] DURESS_MAGIC = Encoding.ASCII.GetBytes("PND1");
 
         readonly IHost host;
         public readonly string Dir;
-        readonly string file, tmp, imgDir, mainLogFile, logFile, logKeyFile, prefsFile, transferDir;
+        readonly string file, tmp, imgDir, mainLogFile, logFile, logKeyFile, prefsFile, transferDir, duressFile;
         string transferFile, restorePath;
         Transfer.Header restoreHeader;
         readonly BlockingCollection<Action> queue = new BlockingCollection<Action>();
         byte[] logKey;
+        volatile int idleMin;
 
         // Held only while unlocked.
-        byte[] dataKey, header;
+        KeyBox box; // the data key, encrypted in memory (see KeyBox)
+        byte[] header;
         volatile string pendingImport;
         Exporter.Output pendingExport;
 
         sealed class Parsed { public byte[] Header, Salt, Wrapped, Iv, Body; public int Mode; public Kdf Kdf; }
-        sealed class Wrapped { public int Mode; public byte[] Blob; }
+        sealed class Wrapped { public int Mode; public byte[] Blob; public Kdf Kdf; }
         sealed class WrongPinException : Exception { }
         sealed class KeystoreException : Exception { public readonly string Code; public KeystoreException(string code) { Code = code; } }
 
@@ -86,7 +95,10 @@ namespace LocalNote
             mainLogFile = Path.Combine(dataDir, "logmain.bin"); // the real log, encrypted with the data key (needs the PIN)
             logFile = Path.Combine(dataDir, "log.bin");         // pending: events logged while locked, under the no-PIN TPM key
             logKeyFile = Path.Combine(dataDir, "logkey.bin"); prefsFile = Path.Combine(dataDir, "prefs.json");
+            duressFile = Path.Combine(dataDir, "duress.bin");
             transferDir = Path.Combine(cacheDir, "transfer");
+            idleMin = ClampIdle(Json.Int(Prefs(), "idleMin", IDLE_DEFAULT_MIN));
+            try { new DirectoryInfo(dataDir).Attributes |= FileAttributes.NotContentIndexed; } catch { } // keep Windows Search out (the files are ciphertext, but their names and sizes needn't be indexed)
             DeleteTransferFiles();
             var worker = new Thread(() => { foreach (var a in queue.GetConsumingEnumerable()) a(); }) { IsBackground = true, Name = "vault" };
             worker.Start();
@@ -109,7 +121,13 @@ namespace LocalNote
         }
 
         public bool HasVault { get { return File.Exists(file); } }
-        public bool Unlocked { get { return dataKey != null; } }
+        public bool Unlocked { get { return box != null; } }
+
+        /// <summary>Minutes without physical input before the app locks. Capped, so a tampered prefs file can't switch the idle lock off.</summary>
+        public int IdleMinutes { get { return idleMin; } }
+        static int ClampIdle(int m) { return Math.Max(1, Math.Min(IDLE_MAX_MIN, m)); }
+
+        T Key<T>(Func<byte[], T> f) { if (box == null) throw new InvalidOperationException("locked"); return box.Use(f); }
 
         public string ThemePref() { var t = Json.Str(Prefs(), "theme", "system"); return t == "light" || t == "dark" ? t : "system"; }
 
@@ -149,9 +167,9 @@ namespace LocalNote
         /// <summary>Drops the key. True if it was unlocked.</summary>
         bool LockNow()
         {
-            bool was = dataKey != null;
-            Bytes.Wipe(dataKey);
-            dataKey = null; header = null;
+            bool was = box != null;
+            if (box != null) box.Dispose();
+            box = null; header = null;
             DeleteTransferFiles();
             host.SetTransferMode(false);
             return was;
@@ -169,10 +187,15 @@ namespace LocalNote
             {
                 case "status":
                     {
-                        int pinLength = PIN_LENGTH; bool legacy = false;
-                        if (File.Exists(file)) { try { var hp = Parse(File.ReadAllBytes(file)); pinLength = hp.Kdf.PinLength; legacy = hp.Kdf.Legacy; } catch { } }
-                        return JObj.Ok().Put("setup", File.Exists(file)).Put("wait", WaitSeconds()).Put("unlocked", dataKey != null)
-                            .Put("pinLength", pinLength).Put("legacy", legacy).Put("newPinLength", PIN_LENGTH);
+                        int pinLength = PIN_LENGTH; bool legacy = false, tpm;
+                        if (File.Exists(file))
+                        {
+                            tpm = true; // unknown: don't cry wolf
+                            try { var hp = Parse(File.ReadAllBytes(file)); pinLength = hp.Kdf.PinLength; legacy = hp.Kdf.Legacy; tpm = hp.Mode == MODE_TPM; } catch { }
+                        }
+                        else tpm = Tpm.Available();
+                        return JObj.Ok().Put("setup", File.Exists(file)).Put("wait", WaitSeconds()).Put("unlocked", box != null)
+                            .Put("pinLength", pinLength).Put("legacy", legacy).Put("newPinLength", PIN_LENGTH).Put("tpm", tpm);
                     }
                 case "setup":
                     {
@@ -186,7 +209,7 @@ namespace LocalNote
                 case "unlock": return Unlock(arg);
                 case "verify": return Verify(arg);
                 case "save":
-                    if (dataKey == null || header == null) return JObj.Err("locked");
+                    if (box == null || header == null) return JObj.Err("locked");
                     WriteBody(Encoding.UTF8.GetBytes(arg));
                     return JObj.Ok();
                 case "changePin":
@@ -195,17 +218,34 @@ namespace LocalNote
                         return ChangePin(Json.Str(a, "old"), Json.Str(a, "pin"));
                     }
                 case "upgradePin": return UpgradePin(arg);
+                // ----- Windows only
+                case "setIdle":
+                    {
+                        if (box == null) return JObj.Err("locked");
+                        int m; if (!int.TryParse(arg, out m) || m != ClampIdle(m)) return JObj.Err("bad_value");
+                        var pr = Prefs(); pr["idleMin"] = m; SavePrefs(pr); idleMin = m;
+                        return JObj.Ok();
+                    }
+                case "setDuress":
+                    {
+                        var a = Json.Obj(arg);
+                        return SetDuress(Json.Str(a, "pin"), Json.Str(a, "duress"));
+                    }
+                case "clearDuress":
+                    if (box == null) return JObj.Err("locked");
+                    if (File.Exists(duressFile)) { AppGuard.DataWrite(Dir, () => File.Delete(duressFile)); Log("Emergency erase PIN turned off"); }
+                    return JObj.Ok();
                 case "prepareTransfer": return PrepareTransfer(arg);
                 case "usbSend":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         if (transferFile == null || !File.Exists(transferFile)) return JObj.Err("no_package");
                         string status = PhoneLink.SendToPhone(transferFile, TransferName());
                         if (status == "ok") Log("Copied to a phone over USB");
                         return status == "ok" ? JObj.Ok() : JObj.Err(status);
                     }
                 case "saveTransfer":
-                    if (dataKey == null) return JObj.Err("locked");
+                    if (box == null) return JObj.Err("locked");
                     if (transferFile == null || !File.Exists(transferFile)) return JObj.Err("no_package");
                     host.PickTransferFolder();
                     return JObj.Ok();
@@ -225,7 +265,7 @@ namespace LocalNote
                 case "erase": Erase(); return JObj.Ok();
                 case "takeImport":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         string p = pendingImport; pendingImport = null;
                         return JObj.Ok().Put("import", p ?? "");
                     }
@@ -237,18 +277,19 @@ namespace LocalNote
                         try { if (header != null) cur = Parse(File.ReadAllBytes(file)).Kdf; } catch { }
                         return JObj.Ok().Put("bytes", File.Exists(file) ? new FileInfo(file).Length : 0).Put("hardware", header != null && header[5] == MODE_TPM)
                             .Put("kdf", cur == null ? "" : cur.Type == KDF_ARGON2ID ? "Argon2id" : "PBKDF2")
-                            .Put("imgBytes", imgBytes).Put("imgCount", imgCount).Put("device", Device());
+                            .Put("imgBytes", imgBytes).Put("imgCount", imgCount).Put("device", Device())
+                            .Put("idleMin", idleMin).Put("duress", File.Exists(duressFile)).Put("pc", PcCheck.Status());
                     }
                 case "getImage":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         byte[] img = ReadImage(arg);
                         string mime = img.Length > 1 && img[0] == 0x89 && img[1] == 'P' ? "image/png" : "image/jpeg";
                         return JObj.Ok().Put("data", "data:" + mime + ";base64," + Convert.ToBase64String(img));
                     }
                 case "imageInfo":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         var sb = new StringBuilder("{");
                         foreach (var f in ImageFiles())
                         {
@@ -260,7 +301,7 @@ namespace LocalNote
                 case "gcImages":
                     {
                         // Deletes image files no page refers to any more. The page sends every id still in use.
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         var keep = new HashSet<string>(arg.Split(',').Select(s => s.Trim()).Where(ValidImageId));
                         int deleted = 0;
                         DateTime cutoff = DateTime.UtcNow.AddMinutes(-10); // never touch images added in the last 10 minutes
@@ -269,30 +310,30 @@ namespace LocalNote
                         return JObj.Ok().Put("deleted", deleted);
                     }
                 case "getLog":
-                    if (dataKey == null) return JObj.Err("locked");
+                    if (box == null) return JObj.Err("locked");
                     return JObj.Ok().Put("log", Json.Write(AllLog()));
                 case "clearLog":
-                    if (dataKey == null) return JObj.Err("locked");
+                    if (box == null) return JObj.Err("locked");
                     WriteMainLog(new List<object>()); ClearPending();
                     Log("Activity log cleared");
                     return JObj.Ok();
                 case "logEvent":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         string e = Regex.Replace(arg, "[\\x00-\\x1f]", " ").Trim();
                         if (e.Length > 0) Log(e.Length > 100 ? e.Substring(0, 100) : e);
                         return JObj.Ok();
                     }
                 case "export":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         pendingExport = Exporter.Build(Json.Obj(arg), ReadImage);
                         host.SaveFile(pendingExport.Name, pendingExport.Mime);
                         return JObj.Ok().Put("name", pendingExport.Name);
                     }
                 case "printPdf":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         var a = Json.Obj(arg);
                         int count = Json.Int(a, "count", 1);
                         host.PrintHtml(Exporter.SafeName(Json.Str(a, "title", "")), Json.Str(a, "html", ""));
@@ -303,7 +344,7 @@ namespace LocalNote
                 case "moveApp":
                 case "deleteApp":
                     {
-                        if (dataKey == null) return JObj.Err("locked");
+                        if (box == null) return JObj.Err("locked");
                         var v = Verify(arg);
                         if (!v.IsOk) return v;
                         Log(method == "moveApp" ? "Move app approved with PIN" : "Delete app approved with PIN");
@@ -335,9 +376,10 @@ namespace LocalNote
             try { if (File.Exists(file)) oldTpmKey = TpmKeyName(Parse(File.ReadAllBytes(file))); } catch { }
             LockNow();
             byte[] salt = Rand.Bytes(16);
-            Wrapped w = Wrap(pin, salt, ARGON, key);
-            dataKey = key;
-            header = BuildHeader(salt, ARGON, w);
+            Wrapped w;
+            try { w = Wrap(pin, salt, key); box = new KeyBox(key); }
+            finally { Bytes.Wipe(key); }
+            header = BuildHeader(salt, w);
             WriteBody(plain);
             if (oldTpmKey != null) TryDeleteTpmKey(oldTpmKey);
             ResetFailures();
@@ -378,17 +420,107 @@ namespace LocalNote
             if (wait > 0) return JObj.Err("locked_out").Put("wait", wait);
             Parsed p = Parse(File.ReadAllBytes(file));
             if (pin.Length != p.Kdf.PinLength) return JObj.Err("bad_pin");
-            byte[] key;
+            if (IsDuress(pin)) { DuressWipe(); return JObj.Err("reset"); } // checked first, so it never reaches the TPM
+            byte[] key, plain;
             try { key = Open(pin, p); }
             catch (WrongPinException) { return Failure(); }
             catch (KeystoreException e) { return JObj.Err(e.Code); }
-            byte[] plain = DecryptBody(key, p);
-            LockNow();
-            dataKey = key; header = p.Header;
+            try
+            {
+                plain = DecryptBody(key, p);
+                LockNow();
+                box = new KeyBox(key); header = p.Header;
+            }
+            finally { Bytes.Wipe(key); }
             ResetFailures();
+            if (p.Mode == MODE_PIN_ONLY && !p.Kdf.Legacy && Weaker(p.Kdf, ARGON_NO_TPM) && !Tpm.Available()) StrengthenNoTpm(pin, p);
+            // Since the last unlock: when it was, and how many wrong PINs were entered. A PIN stolen and used shows up here.
+            long last = 0; int wrong = 0;
+            foreach (var o in AllLog())
+            {
+                var en = o as Dictionary<string, object>; string ev = Json.Str(en, "e", "");
+                if (ev == "Unlocked") { last = Convert.ToInt64(en["t"]); wrong = 0; }
+                else if (ev.StartsWith("Wrong PIN entered")) wrong++;
+            }
             Log("Unlocked");
             host.Unlocked();
-            return JObj.Ok().Put("data", Encoding.UTF8.GetString(plain)).Put("upgrade", p.Kdf.Legacy);
+            return JObj.Ok().Put("data", Encoding.UTF8.GetString(plain)).Put("upgrade", p.Kdf.Legacy).Put("last", last).Put("wrongSince", wrong);
+        }
+
+        static bool Weaker(Kdf a, Kdf b) { return a.MemKiB < b.MemKiB || (a.MemKiB == b.MemKiB && a.Iterations < b.Iterations); }
+
+        /// <summary>
+        /// Moves a PIN-only vault (no TPM) to ARGON_NO_TPM. Backs vault.bin up first, checks the new file opens with the
+        /// same PIN, and only then deletes the backup (left behind, it would keep the weaker wrapping for an attacker to use).
+        /// On any failure the backup goes back and nothing changes.
+        /// </summary>
+        void StrengthenNoTpm(string pin, Parsed old)
+        {
+            string bak = file + ".bak";
+            try
+            {
+                Commit(bak, File.ReadAllBytes(file));
+                Rewrap(pin, false);
+                byte[] k = Open(pin, Parse(File.ReadAllBytes(file)));
+                bool same = Key(d => Bytes.Equal(k, d));
+                Bytes.Wipe(k);
+                if (!same) throw new IOException("check failed");
+                AppGuard.DataWrite(Dir, () => File.Delete(bak));
+                Log("Protection strengthened (no TPM): Argon2id " + (ARGON_NO_TPM.MemKiB / 1024) + " MiB");
+            }
+            catch
+            {
+                try { if (File.Exists(bak)) AppGuard.DataWrite(Dir, () => { AppGuard.ReplaceFile(bak, file); AppGuard.ProtectFile(file); }); } catch { }
+                header = old.Header;
+            }
+        }
+
+        // ---------------------------------------------------------------- emergency erase (duress) PIN
+
+        /// <summary>
+        /// duress.bin = "PND1" | salt(16) | HMAC-SHA256(Argon2id(duress PIN, salt), label). Its own salt, so it survives
+        /// rewrapping. Cracking it offline gives only the duress PIN, never the real one.
+        /// </summary>
+        static byte[] DuressTag(string pin, byte[] salt)
+        {
+            byte[] k = Derive(pin, salt, ARGON);
+            try { using (var h = new HMACSHA256(k)) return h.ComputeHash(Encoding.ASCII.GetBytes("LocalNote duress v1")); }
+            finally { Bytes.Wipe(k); }
+        }
+
+        bool IsDuress(string pin)
+        {
+            try
+            {
+                if (!File.Exists(duressFile)) return false;
+                byte[] d = File.ReadAllBytes(duressFile);
+                if (d.Length != 52 || !Bytes.StartsWith(d, DURESS_MAGIC)) return false;
+                return Bytes.Equal(DuressTag(pin, Bytes.Slice(d, 4, 16)), Bytes.Slice(d, 20, 32));
+            }
+            catch { return false; }
+        }
+
+        /// <summary>The duress PIN was entered: delete everything as if the app had never been set up (no log entry either).</summary>
+        void DuressWipe()
+        {
+            EraseEverything();
+            try { AppGuard.DataWrite(Dir, () => File.Delete(duressFile)); } catch { }
+        }
+
+        /// <summary>Sets the emergency erase PIN. It must be a full new PIN at least 3 digits away from the real one, so a typo can't erase the notes.</summary>
+        JObj SetDuress(string pin, string duress)
+        {
+            if (box == null) return JObj.Err("locked");
+            if (!ValidNewPin(duress) || pin == null) return JObj.Err("bad_pin");
+            var v = Verify(pin);
+            if (!v.IsOk) return v;
+            int diff = 0;
+            for (int i = 0; i < duress.Length; i++) if (i >= pin.Length || pin[i] != duress[i]) diff++;
+            if (pin.Length == duress.Length && diff < 3) return JObj.Err("too_close");
+            byte[] salt = Rand.Bytes(16);
+            Commit(duressFile, Bytes.Concat(DURESS_MAGIC, salt, DuressTag(duress, salt)));
+            Log("Emergency erase PIN turned on");
+            return JObj.Ok();
         }
 
         /// <summary>Checks the PIN without unlocking (used to approve moving or deleting the app from Explorer).</summary>
@@ -408,7 +540,7 @@ namespace LocalNote
 
         JObj Verify(string pin)
         {
-            if (dataKey == null) return JObj.Err("locked");
+            if (box == null) return JObj.Err("locked");
             if (!ValidPin(pin)) return JObj.Err("bad_pin");
             long wait = WaitSeconds();
             if (wait > 0) return JObj.Err("locked_out").Put("wait", wait);
@@ -417,7 +549,7 @@ namespace LocalNote
             try
             {
                 byte[] k = Open(pin, p);
-                bool same = Bytes.Equal(k, dataKey);
+                bool same = Key(d => Bytes.Equal(k, d));
                 Bytes.Wipe(k);
                 if (!same) return Failure();
             }
@@ -429,37 +561,43 @@ namespace LocalNote
 
         JObj ChangePin(string oldPin, string newPin)
         {
-            if (dataKey == null) return JObj.Err("locked");
+            if (box == null) return JObj.Err("locked");
             if (!ValidPin(oldPin) || !ValidNewPin(newPin)) return JObj.Err("bad_pin");
             var v = Verify(oldPin);
             if (!v.IsOk) return v;
-            Rewrap(newPin);
+            bool duressOff = Rewrap(newPin, true);
             Log("PIN changed");
-            return JObj.Ok();
+            return JObj.Ok().Put("duressOff", duressOff);
         }
 
         JObj UpgradePin(string newPin)
         {
-            if (dataKey == null) return JObj.Err("locked");
+            if (box == null) return JObj.Err("locked");
             if (!ValidNewPin(newPin)) return JObj.Err("bad_pin");
             Parsed p = Parse(File.ReadAllBytes(file));
             if (!p.Kdf.Legacy) return JObj.Err("not_needed");
-            Rewrap(newPin);
+            Rewrap(newPin, true);
             Log("Security upgraded: Argon2id and a 10-digit PIN");
             return JObj.Ok();
         }
 
-        /// <summary>Re-locks the current data key with a new PIN and a new TPM key, then deletes the old TPM key.</summary>
-        void Rewrap(string newPin)
+        /// <summary>
+        /// Re-locks the current data key with a new PIN and a new TPM key, then deletes the old TPM key. A new PIN also turns
+        /// the emergency erase PIN off (true if one was on): it could now be a typo away from the new PIN.
+        /// </summary>
+        bool Rewrap(string newPin, bool pinChanged)
         {
             Parsed p = Parse(File.ReadAllBytes(file));
-            byte[] plain = DecryptBody(dataKey, p);
+            byte[] plain = Key(k => DecryptBody(k, p));
             byte[] salt = Rand.Bytes(16);
-            header = BuildHeader(salt, ARGON, Wrap(newPin, salt, ARGON, dataKey));
+            header = BuildHeader(salt, Key(k => Wrap(newPin, salt, k)));
             WriteBody(plain);
             Bytes.Wipe(plain);
             string old = TpmKeyName(p);
             if (old != null) TryDeleteTpmKey(old);
+            if (!pinChanged || !File.Exists(duressFile)) return false;
+            AppGuard.DataWrite(Dir, () => File.Delete(duressFile));
+            return true;
         }
 
         // ---------------------------------------------------------------- transfer to another device
@@ -475,12 +613,12 @@ namespace LocalNote
         /// <summary>Checks the PIN again, then writes everything into one encrypted transfer file.</summary>
         JObj PrepareTransfer(string pin)
         {
-            if (dataKey == null) return JObj.Err("locked");
+            if (box == null) return JObj.Err("locked");
             var v = Verify(pin);
             if (!v.IsOk) return v;
             Parsed p = Parse(File.ReadAllBytes(file));
             if (p.Kdf.Legacy) return JObj.Err("upgrade_first");
-            byte[] plain = DecryptBody(dataKey, p);
+            byte[] plain = Key(k => DecryptBody(k, p));
             var all = ImageFiles().ToList();
             var ids = all.Where(f => !IsMedia(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList(); // the phone app shows pictures only: clips stay here
             var meta = new JObj().Put("device", Device()).Put("created", NowMs()).Put("app", "1.3").Put("theme", ThemePref()).Put("images", ids.Count);
@@ -506,7 +644,7 @@ namespace LocalNote
                 bool ok = false;
                 try
                 {
-                    if (dataKey == null || transferFile == null) throw new IOException("nothing to save");
+                    if (box == null || transferFile == null) throw new IOException("nothing to save");
                     File.Copy(transferFile, Path.Combine(dir, TransferName()), true);
                     File.Copy(AppGuard.ExePath, Path.Combine(dir, "LocalNote.exe"), true);
                     ok = true;
@@ -570,7 +708,7 @@ namespace LocalNote
             if (File.Exists(file)) { input.Dispose(); return JObj.Err("exists"); }
             byte[] key = Rand.Bytes(32);
             LockNow();
-            dataKey = key; // images are encrypted with this key as they're restored
+            box = new KeyBox(key); // images are encrypted with this key as they're restored
             var sink = new RestoreSink(this);
             string failure = null;
             try
@@ -581,7 +719,7 @@ namespace LocalNote
             catch (Transfer.WrongPin) { failure = "wrong_pin"; }
             catch (Exception) { failure = "damaged"; }
             finally { input.Dispose(); }
-            dataKey = null; // don't let LockNow() wipe the key we still need
+            box.Dispose(); box = null; // not LockNow(): that deletes the transfer folder, which may hold the file being restored
             if (failure != null)
             {
                 AppGuard.DataWrite(Dir, () => { foreach (var id in sink.Stored) { try { File.Delete(Path.Combine(imgDir, id + ".bin")); } catch { } } });
@@ -604,7 +742,7 @@ namespace LocalNote
                 if (theme == "light" || theme == "dark" || theme == "system") { var pr = Prefs(); pr["theme"] = theme; SavePrefs(pr); host.ThemeChanged(theme); }
             }
             catch { }
-            try { WriteMainLog(sink.LogJson == null ? new List<object>() : ((object[])Json.Parse(sink.LogJson)).ToList()); } catch { } // dataKey is set by Create above
+            try { WriteMainLog(sink.LogJson == null ? new List<object>() : ((object[])Json.Parse(sink.LogJson)).ToList()); } catch { } // the key box is set by Create above
             Log("Restored from a transfer (from " + from + ")");
             return JObj.Ok().Put("data", sink.DataJson).Put("from", from).Put("images", sink.Stored.Count);
         }
@@ -622,6 +760,7 @@ namespace LocalNote
                 if (Directory.Exists(imgDir)) foreach (var f in Directory.GetFiles(imgDir)) { try { File.Delete(f); } catch { } }
                 try { File.Delete(file); } catch { }
                 try { File.Delete(tmp); } catch { }
+                try { File.Delete(duressFile); } catch { } // no PIN left for it to stand beside
             });
             if (tpmKey != null) TryDeleteTpmKey(tpmKey);
             ResetFailures();
@@ -677,14 +816,17 @@ namespace LocalNote
             using (var h = new HMACSHA256(pinKey)) return Rand.Hex(h.ComputeHash(Encoding.ASCII.GetBytes("LocalNote TPM authorisation v1")));
         }
 
-        Wrapped Wrap(string pin, byte[] salt, Kdf kdf, byte[] key)
+        /// <summary>Encrypts the data key with the PIN, then with a new TPM key. Without a TPM: the PIN layer only, with the heavier ARGON_NO_TPM.</summary>
+        Wrapped Wrap(string pin, byte[] salt, byte[] key)
         {
+            bool tpm = Tpm.Available();
+            Kdf kdf = tpm ? ARGON : ARGON_NO_TPM;
             byte[] pinKey = Derive(pin, salt, kdf);
             try
             {
                 byte[] iv = Rand.Bytes(12);
                 byte[] inner = Bytes.Concat(iv, AesGcm.Encrypt(pinKey, iv, MAGIC, key));
-                if (!Tpm.Available()) return new Wrapped { Mode = MODE_PIN_ONLY, Blob = inner }; // PC without a TPM: PIN layer only (shown in Settings)
+                if (!tpm) return new Wrapped { Mode = MODE_PIN_ONLY, Blob = inner, Kdf = kdf }; // PC without a TPM: PIN layer only (shown on the lock screen and in Settings)
                 // With a TPM present, never fall back silently: a TPM time-out must not quietly weaken the vault.
                 string name = "LocalNote-vault-" + Rand.Hex(Rand.Bytes(8));
                 try
@@ -692,7 +834,7 @@ namespace LocalNote
                     Tpm.Create(name, TpmAuth(pinKey));
                     byte[] rsa = Tpm.Encrypt(name, inner);
                     byte[] n = Encoding.ASCII.GetBytes(name);
-                    return new Wrapped { Mode = MODE_TPM, Blob = Bytes.Concat(new[] { (byte)n.Length }, n, rsa) };
+                    return new Wrapped { Mode = MODE_TPM, Blob = Bytes.Concat(new[] { (byte)n.Length }, n, rsa), Kdf = kdf };
                 }
                 catch (Tpm.TpmException e)
                 {
@@ -733,7 +875,7 @@ namespace LocalNote
         void WriteBody(byte[] plain)
         {
             byte[] iv = Rand.Bytes(12);
-            byte[] ct = AesGcm.Encrypt(dataKey, iv, header, plain);
+            byte[] ct = Key(k => AesGcm.Encrypt(k, iv, header, plain));
             Commit(file, Bytes.Concat(header, iv, ct));
         }
 
@@ -761,11 +903,11 @@ namespace LocalNote
 
         byte[] ReadBlob(string id, byte[] magic)
         {
-            if (dataKey == null) throw new InvalidOperationException("locked");
+            if (box == null) throw new InvalidOperationException("locked");
             if (!ValidImageId(id)) throw new IOException("bad id");
             byte[] all = File.ReadAllBytes(Path.Combine(imgDir, id + ".bin"));
             if (all.Length < 32 || !Bytes.StartsWith(all, magic)) throw new IOException("wrong kind of file");
-            return AesGcm.Decrypt(dataKey, Bytes.Slice(all, 4, 12), Bytes.Concat(magic, Encoding.ASCII.GetBytes(id)), all, 16);
+            return Key(k => AesGcm.Decrypt(k, Bytes.Slice(all, 4, 12), Bytes.Concat(magic, Encoding.ASCII.GetBytes(id)), all, 16));
         }
 
         static bool IsMedia(string f)
@@ -780,11 +922,11 @@ namespace LocalNote
 
         string StoreBlob(string id, byte[] plain, byte[] magic)
         {
-            if (dataKey == null) throw new InvalidOperationException("locked");
+            if (box == null) throw new InvalidOperationException("locked");
             if (!ValidImageId(id)) throw new IOException("bad id");
             AppGuard.DataWrite(Dir, () => { Directory.CreateDirectory(imgDir); AppGuard.ProtectDir(imgDir); });
             byte[] iv = Rand.Bytes(12);
-            byte[] ct = AesGcm.Encrypt(dataKey, iv, Bytes.Concat(magic, Encoding.ASCII.GetBytes(id)), plain);
+            byte[] ct = Key(k => AesGcm.Encrypt(k, iv, Bytes.Concat(magic, Encoding.ASCII.GetBytes(id)), plain));
             Commit(Path.Combine(imgDir, id + ".bin"), Bytes.Concat(magic, iv, ct));
             return id;
         }
@@ -808,7 +950,7 @@ namespace LocalNote
                 {
                     try
                     {
-                        if (dataKey == null || new FileInfo(p).Length > Media.MAX_BYTES) { failed++; continue; }
+                        if (box == null || new FileInfo(p).Length > Media.MAX_BYTES) { failed++; continue; }
                         string kind;
                         byte[] clean = Media.Clean(File.ReadAllBytes(p), Path.GetExtension(p), out kind);
                         string id = StoreBlob(Rand.Hex(Rand.Bytes(8)), clean, MEDIA_MAGIC);
@@ -832,7 +974,7 @@ namespace LocalNote
                 {
                     try
                     {
-                        if (dataKey == null || new FileInfo(p).Length > Importer.MAX_FILE_BYTES) { failed++; continue; }
+                        if (box == null || new FileInfo(p).Length > Importer.MAX_FILE_BYTES) { failed++; continue; }
                         var im = Images.Process(File.ReadAllBytes(p), Path.GetExtension(p));
                         string id = StoreImage(im.Bytes);
                         string mime = im.Png ? "image/png" : "image/jpeg";
@@ -901,7 +1043,7 @@ namespace LocalNote
             var entry = new Dictionary<string, object> { { "t", NowMs() }, { "e", e }, { "d", Device() } };
             try
             {
-                if (dataKey == null) { AppendPending(entry); return; }   // locked: buffer it under the no-PIN key
+                if (box == null) { AppendPending(entry); return; }   // locked: buffer it under the no-PIN key
                 var arr = ReadMainLog();
                 arr.AddRange(ReadPending());                              // fold in anything logged while locked
                 ClearPending();
@@ -914,8 +1056,8 @@ namespace LocalNote
         /// <summary>The whole log, for display or transfer: the PIN-encrypted history plus anything still pending. Needs unlock.</summary>
         List<object> AllLog() { var a = ReadMainLog(); a.AddRange(ReadPending()); return a; }
 
-        List<object> ReadMainLog() { return ReadLogFile(mainLogFile, dataKey); }
-        void WriteMainLog(List<object> arr) { WriteLogFile(mainLogFile, dataKey, arr); }
+        List<object> ReadMainLog() { return box == null ? new List<object>() : Key(k => ReadLogFile(mainLogFile, k)); }
+        void WriteMainLog(List<object> arr) { Key(k => { WriteLogFile(mainLogFile, k, arr); return 0; }); }
 
         List<object> ReadPending() { return ReadLogFile(logFile, LogKey(false)); }
         void AppendPending(Dictionary<string, object> entry)
@@ -967,8 +1109,9 @@ namespace LocalNote
 
         // ---------------------------------------------------------------- file format
 
-        static byte[] BuildHeader(byte[] salt, Kdf kdf, Wrapped w)
+        static byte[] BuildHeader(byte[] salt, Wrapped w)
         {
+            Kdf kdf = w.Kdf;
             var o = new MemoryStream();
             o.Write(MAGIC, 0, 4);
             o.WriteByte(2);

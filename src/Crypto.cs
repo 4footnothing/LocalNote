@@ -103,6 +103,65 @@ namespace LocalNote
         public static string Hex(byte[] b) { var sb = new StringBuilder(b.Length * 2); foreach (var x in b) sb.Append(x.ToString("x2")); return sb.ToString(); }
     }
 
+    /// <summary>
+    /// The data key while unlocked. Kept encrypted with CryptProtectMemory (a key only this process can use, for this boot)
+    /// in a page locked out of the page file, and opened into a pinned array only for each operation, then wiped. A memory
+    /// dump, the page file or a quick read of the process sees ciphertext. Code running inside the process (an administrator
+    /// can inject it) still gets the key.
+    /// </summary>
+    sealed class KeyBox : IDisposable
+    {
+        [DllImport("kernel32.dll")] static extern IntPtr VirtualAlloc(IntPtr a, UIntPtr size, int type, int protect);
+        [DllImport("kernel32.dll")] static extern bool VirtualFree(IntPtr a, UIntPtr size, int type);
+        [DllImport("kernel32.dll")] static extern bool VirtualLock(IntPtr a, UIntPtr size);
+        [DllImport("kernel32.dll")] static extern bool VirtualUnlock(IntPtr a, UIntPtr size);
+        [DllImport("crypt32.dll")] static extern bool CryptProtectMemory(IntPtr p, int n, int flags);
+        [DllImport("crypt32.dll")] static extern bool CryptUnprotectMemory(IntPtr p, int n, int flags);
+        const int N = 32, PAGE = 4096; // N: a multiple of CRYPTPROTECTMEMORY_BLOCK_SIZE (16)
+        IntPtr p;
+
+        public KeyBox(byte[] key)
+        {
+            if (key == null || key.Length != N) throw new ArgumentException("key");
+            p = VirtualAlloc(IntPtr.Zero, (UIntPtr)PAGE, 0x3000 /* MEM_COMMIT | MEM_RESERVE */, 0x04 /* PAGE_READWRITE */);
+            if (p == IntPtr.Zero) throw new OutOfMemoryException();
+            VirtualLock(p, (UIntPtr)PAGE); // best effort: the working-set quota allows a few pages
+            Marshal.Copy(key, 0, p, N);
+            if (!CryptProtectMemory(p, N, 0 /* SAME_PROCESS */)) { Dispose(); throw new CryptographicException("CryptProtectMemory failed"); }
+        }
+
+        /// <summary>Runs f with the plain key in a pinned array that's wiped as soon as f returns.</summary>
+        public T Use<T>(Func<byte[], T> f)
+        {
+            var k = new byte[N];
+            var pin = GCHandle.Alloc(k, GCHandleType.Pinned); // the GC can't leave a copy behind by moving it
+            try
+            {
+                lock (this)
+                {
+                    if (p == IntPtr.Zero) throw new InvalidOperationException("locked");
+                    if (!CryptUnprotectMemory(p, N, 0)) throw new CryptographicException("CryptUnprotectMemory failed");
+                    Marshal.Copy(p, k, 0, N);
+                    CryptProtectMemory(p, N, 0);
+                }
+                return f(k);
+            }
+            finally { Array.Clear(k, 0, N); pin.Free(); }
+        }
+
+        public void Dispose()
+        {
+            lock (this)
+            {
+                if (p == IntPtr.Zero) return;
+                Marshal.Copy(new byte[N], 0, p, N);
+                VirtualUnlock(p, (UIntPtr)PAGE);
+                VirtualFree(p, UIntPtr.Zero, 0x8000 /* MEM_RELEASE */);
+                p = IntPtr.Zero;
+            }
+        }
+    }
+
     static class Bytes
     {
         public static byte[] Concat(params byte[][] parts)

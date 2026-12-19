@@ -45,3 +45,5 @@ $src = Get-ChildItem "$root\src\*.cs" | ForEach-Object { $_.FullName }
 if ($LASTEXITCODE) { throw 'App build failed' }
 Remove-Item "$out\LocalNote.CopyHook.dll"
 Get-Item "$out\LocalNote.exe" | Select-Object FullName, Length
+# Published with each release, so a downloaded or long-installed exe can be checked against it (Get-FileHash LocalNote.exe).
+"SHA-256: " + (Get-FileHash "$out\LocalNote.exe" -Algorithm SHA256).Hash

@@ -43,6 +43,7 @@ static class Tests
             ExporterParity();
             MediaClean();
             VaultLifecycle();
+            Hardening080();
             Protection();
             Hardening(); // last: the process stays hardened afterwards
         }
@@ -54,6 +55,7 @@ static class Tests
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern IntPtr LoadLibrary(string path);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetProcessMitigationPolicy(IntPtr p, int policy, out int flags, int size);
 
     static void Hardening()
     {
@@ -67,6 +69,10 @@ static class Tests
         IntPtr p = LoadLibrary(planted); int err = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
         Check(p == IntPtr.Zero && err == 577, "Hardening: an unsigned DLL is now refused (ERROR_INVALID_IMAGE_HASH)");
         Check(LoadLibrary(Path.Combine(Environment.SystemDirectory, "msimg32.dll")) != IntPtr.Zero, "Hardening: Windows' own (Microsoft-signed) DLLs still load");
+        int img, font, hnd; IntPtr me = Process.GetCurrentProcess().Handle;
+        Check(GetProcessMitigationPolicy(me, 10, out img, 4) && (img & 7) == 7, "Hardening: no DLLs from network shares or low-integrity files, System32 first");
+        Check(GetProcessMitigationPolicy(me, 9, out font, 4) && (font & 1) == 1, "Hardening: only system fonts load");
+        Check(GetProcessMitigationPolicy(me, 3, out hnd, 4) && (hnd & 3) == 3, "Hardening: strict handle checks on");
     }
 
     static void Argon()
@@ -418,6 +424,102 @@ static class Tests
         v.EraseEverything();
         Check(!TpmKeyExists(key3) && !TpmKeyExists(v.LogKeyName), "Clean-up: no LocalNote TPM keys left behind");
         AppGuard.UnprotectData(dir);
+    }
+
+    static string SetupArg(string pin) { return "{\"pin\":\"" + pin + "\",\"data\":\"{\\\"v\\\":1,\\\"notes\\\":[{\\\"title\\\":\\\"kept ✓\\\"}]}\"}"; }
+
+    /// <summary>0.8.0: data key encrypted in memory, emergency erase PIN, "since last time", idle setting, no-TPM KDF and its migration.</summary>
+    static void Hardening080()
+    {
+        // KeyBox: the key sits encrypted in memory and comes back intact.
+        byte[] k = Rand.Bytes(32), copy = (byte[])k.Clone();
+        var kb = new KeyBox(k);
+        var raw = new byte[32];
+        System.Runtime.InteropServices.Marshal.Copy((IntPtr)typeof(KeyBox).GetField("p", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(kb), raw, 0, 32);
+        Check(!Bytes.Equal(raw, copy) && kb.Use(x => Bytes.Equal(x, copy)), "KeyBox: the key is stored encrypted (CryptProtectMemory) and opens intact");
+        byte[] leaked = null; kb.Use(x => { leaked = x; return 0; });
+        Check(leaked.All(b => b == 0), "KeyBox: the opened copy is wiped as soon as it's been used");
+        kb.Dispose();
+        bool refused; try { kb.Use(x => 0); refused = false; } catch (InvalidOperationException) { refused = true; }
+        Check(refused, "KeyBox: after locking, the key is gone");
+
+        // Emergency erase PIN (TPM vault). Never enters a wrong PIN: the duress check runs before the TPM.
+        string dir = Path.Combine(work, "duress"), cache = Path.Combine(work, "dcache"), vf = Path.Combine(dir, "vault.bin"), df = Path.Combine(dir, "duress.bin");
+        var h = new FakeHost(); var v = new Vault(h, dir, cache);
+        string pin = "1357924680";
+        Check(Json.Bool(Call(v, h, "setup", SetupArg(pin)), "ok"), "Duress: vault created");
+        Check(Json.Str(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"1357924611\"}"), "error") == "too_close", "Duress: refused when 2 digits or fewer away from the real PIN (a typo mustn't erase)");
+        Check(Json.Bool(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"5550001111\"}"), "ok") && File.Exists(df) && Json.Bool(Call(v, h, "info"), "duress"), "Duress: emergency erase PIN set");
+        Check(!Has(File.ReadAllBytes(df), "5550001111"), "Duress: the emergency PIN isn't stored readable");
+        Call(v, h, "lock");
+        var u1 = Call(v, h, "unlock", pin);
+        Check(Json.Bool(u1, "ok") && Json.Str(u1, "data").Contains("kept ✓") && File.Exists(vf), "Duress: the real PIN still opens the notes");
+        Check(Json.Int(u1, "wrongSince", -1) == 0, "Since last time: no wrong PINs reported");
+        Call(v, h, "lock");
+        v.LogAsync("Wrong PIN entered"); Call(v, h, "status"); // what a wrong PIN logs, without spending a TPM attempt
+        var u2 = Call(v, h, "unlock", pin);
+        Check(Json.Int(u2, "wrongSince", -1) == 1 && Convert.ToInt64(u2["last"]) > 0, "Since last time: the previous unlock time and 1 wrong PIN since are reported");
+        var cp = Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"2468097531\"}");
+        Check(Json.Bool(cp, "ok") && Json.Bool(cp, "duressOff") && !File.Exists(df), "Duress: changing the PIN turns the emergency PIN off (it could now be a typo away)");
+        pin = "2468097531";
+        Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"5550001111\"}");
+        string tpmKey = TpmKeyOf(vf);
+        Call(v, h, "lock");
+        var wiped = Call(v, h, "unlock", "5550001111");
+        Check(Json.Str(wiped, "error") == "reset" && !File.Exists(vf) && !File.Exists(df) && !TpmKeyExists(tpmKey), "Duress: the emergency PIN erases the vault, its TPM key and itself");
+        Check(!Json.Bool(Call(v, h, "status"), "setup") && !File.Exists(Path.Combine(dir, "logmain.bin")) && !File.Exists(Path.Combine(dir, "log.bin")), "Duress: the app is back to first-run, with no log entry saying why");
+
+        // Idle lock setting: only 1-15 minutes, and a tampered prefs file can't switch it off.
+        Call(v, h, "setup", SetupArg(pin));
+        Check(Json.Str(Call(v, h, "setIdle", "99"), "error") == "bad_value" && Json.Bool(Call(v, h, "setIdle", "10"), "ok") && v.IdleMinutes == 10, "Idle lock: set to 10 minutes; 99 refused");
+        Check(Json.Int(Call(v, h, "info"), "idleMin", 0) == 10, "Idle lock: shown in Settings");
+        AppGuard.DataWrite(dir, () => File.WriteAllText(Path.Combine(dir, "prefs.json"), "{\"idleMin\":0}"));
+        Check(new Vault(new FakeHost(), dir, cache).IdleMinutes == 1, "Idle lock: a tampered value (0) is clamped to 1 minute, never off");
+        v.EraseEverything();
+        AppGuard.UnprotectData(dir);
+
+        // PCs without a TPM (simulated).
+        Tpm.SimulateMissing = true;
+        try
+        {
+            string nd = Path.Combine(work, "notpm"), nvf = Path.Combine(nd, "vault.bin");
+            var nh = new FakeHost(); var nv = new Vault(nh, nd, cache);
+            Check(!Json.Bool(Call(nv, nh, "status"), "tpm"), "No TPM: the lock screen is told (reduced protection notice)");
+            Call(nv, nh, "setup", SetupArg(pin));
+            byte[] hb = File.ReadAllBytes(nvf);
+            Check(hb[5] == 0 && Bytes.GetInt(hb, 12) == 512 * 1024 && Bytes.GetInt(hb, 8) == 4, "No TPM: a new vault uses Argon2id 512 MiB, t=4");
+            Call(nv, nh, "lock");
+            var sw = Stopwatch.StartNew();
+            Check(Json.Str(Call(nv, nh, "unlock", pin), "data").Contains("kept ✓"), "No TPM: it opens with the PIN (" + sw.ElapsedMilliseconds + " ms)");
+            nv.EraseEverything();
+            AppGuard.UnprotectData(nd);
+
+            // An older PIN-only vault (64 MiB), built byte for byte, moves to the heavier settings at its next unlock.
+            string od = Path.Combine(work, "oldnotpm"), ovf = Path.Combine(od, "vault.bin");
+            Directory.CreateDirectory(od);
+            byte[] dk = Rand.Bytes(32), salt = Rand.Bytes(16), magic = Encoding.ASCII.GetBytes("PNV1");
+            byte[] pk = Vault.Derive(pin, salt, Vault.ARGON), iv1 = Rand.Bytes(12);
+            byte[] inner = Bytes.Concat(iv1, AesGcm.Encrypt(pk, iv1, magic, dk));
+            var ms = new MemoryStream(); ms.Write(magic, 0, 4); ms.WriteByte(2); ms.WriteByte(0); ms.WriteByte(2); ms.WriteByte(10);
+            Bytes.PutInt(ms, 3); Bytes.PutInt(ms, 65536); ms.WriteByte(4); ms.Write(salt, 0, 16); Bytes.PutShort(ms, inner.Length); ms.Write(inner, 0, inner.Length);
+            byte[] hdr = ms.ToArray(), iv2 = Rand.Bytes(12);
+            File.WriteAllBytes(ovf, Bytes.Concat(hdr, iv2, AesGcm.Encrypt(dk, iv2, hdr, Encoding.UTF8.GetBytes("{\"v\":1,\"notes\":[{\"title\":\"old ✓\"}]}"))));
+            var oh = new FakeHost(); var ov = new Vault(oh, od, cache);
+            var ou = Call(ov, oh, "unlock", pin);
+            byte[] nh2 = File.ReadAllBytes(ovf);
+            Check(Json.Str(ou, "data").Contains("old ✓") && Bytes.GetInt(nh2, 12) == 512 * 1024 && !File.Exists(ovf + ".bak"), "No TPM: an older 64 MiB vault is strengthened at unlock, and its backup removed once the new file was checked");
+            Call(ov, oh, "save", "{\"v\":1,\"notes\":[{\"title\":\"old ✓ edited\"}]}");
+            Call(ov, oh, "lock");
+            Check(Json.Str(Call(ov, oh, "unlock", pin), "data").Contains("old ✓ edited") && Json.Str(Call(ov, oh, "getLog"), "log").Contains("Protection strengthened"), "No TPM: the strengthened vault keeps working, and the log says so");
+            ov.EraseEverything();
+            AppGuard.UnprotectData(od);
+        }
+        finally { Tpm.SimulateMissing = false; }
+
+        Check(PcCheck.Describe(1) == "on" && PcCheck.Describe(2) == "off" && PcCheck.Describe(5) == "suspended" && PcCheck.Describe(null) == "unknown", "This PC: BitLocker states are read correctly");
+        var pc = PcCheck.Status();
+        Console.WriteLine("     (this PC: BitLocker " + pc["bitlocker"] + ", hibernation file " + pc["hiberfil"] + ", page file encrypted " + pc["pagefileEncrypted"] + ")");
+        Check((new DirectoryInfo(dir).Attributes & FileAttributes.NotContentIndexed) != 0, "Data folder is excluded from Windows Search indexing");
     }
 
     static bool Throws(Action a) { try { a(); return false; } catch (UnauthorizedAccessException) { return true; } catch (IOException) { return true; } }

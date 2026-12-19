@@ -29,7 +29,8 @@ namespace LocalNote
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
         [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
-        const int IDLE_LOCK_MS = 5 * 60 * 1000, BACKGROUND_LOCK_MS = 60 * 1000, CLIPBOARD_CLEAR_MS = 60 * 1000;
+        [DllImport("user32.dll")] static extern bool SystemParametersInfo(int action, int param, out int value, int ini);
+        const int BACKGROUND_LOCK_MS = 60 * 1000, CLIPBOARD_CLEAR_MS = 60 * 1000;
         static readonly int MyPid = System.Diagnostics.Process.GetCurrentProcess().Id;
         [StructLayout(LayoutKind.Sequential)] struct COPYDATASTRUCT { public IntPtr dwData; public int cbData; public IntPtr lpData; }
 
@@ -71,7 +72,8 @@ namespace LocalNote
                 if (pid == MyPid) backgroundSince = null; else if (backgroundSince == null) backgroundSince = DateTime.UtcNow;
                 bool background = backgroundSince != null && (DateTime.UtcNow - backgroundSince.Value).TotalMilliseconds >= BACKGROUND_LOCK_MS;
                 // Idle = no physical input (shield.PhysicalIdleMs): a program injecting input can't keep the app open.
-                if (background || (shield.PhysicalIdleMs ?? IdleMs()) >= IDLE_LOCK_MS) { backgroundSince = null; AppHidden(); }
+                int saver; bool screenSaver = SystemParametersInfo(0x0072 /* SPI_GETSCREENSAVERRUNNING */, 0, out saver, 0) && saver != 0;
+                if (background || screenSaver || (shield.PhysicalIdleMs ?? IdleMs()) >= vault.IdleMinutes * 60000L) { backgroundSince = null; AppHidden(); }
             };
             idleCheck.Start();
             clipboardClear.Tick += (s, e) => ClearCopied();
@@ -280,7 +282,7 @@ namespace LocalNote
                     {
                         string method = Json.Str(m, "method");
                         if ((method == "export" || method == "printPdf") && !PhysicalRecently()) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"internal\"}"); return; }
-                        if ((method == "unlock" || method == "setup" || method == "verify" || method == "changePin" || method == "prepareTransfer") && Watchdog.Intruder != null) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"intruder\"}"); return; }
+                        if ((method == "unlock" || method == "setup" || method == "verify" || method == "changePin" || method == "prepareTransfer" || method == "setDuress") && Watchdog.Intruder != null) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"intruder\"}"); return; }
                     }
                     if (launch == AppGuard.Launch.Copy) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"copy\"}"); return; }
                     vault.Call(Json.Str(m, "id"), Json.Str(m, "method"), Json.Str(m, "arg", ""));
@@ -326,8 +328,7 @@ namespace LocalNote
 
         List<string> Pick(string title, string filter, bool multi)
         {
-            using (var d = new OpenFileDialog { Title = title, Filter = filter, Multiselect = multi, CheckFileExists = true })
-                return d.ShowDialog(this) == DialogResult.OK ? d.FileNames.ToList() : null;
+            return FileDialogs.Open(this, title, filter, multi); // never recorded in Recent Items or the dialog history
         }
 
         // ---------------------------------------------------------------- IHost
@@ -346,11 +347,10 @@ namespace LocalNote
             Ui(() =>
             {
                 string ext = Path.GetExtension(name);
-                using (var d = new SaveFileDialog { FileName = name, Filter = (ext.Length > 0 ? ext.TrimStart('.').ToUpperInvariant() + " file (*" + ext + ")|*" + ext + "|" : "") + "All files (*.*)|*.*", OverwritePrompt = true })
-                {
-                    if (d.ShowDialog(this) == DialogResult.OK) vault.WriteExport(d.FileName);
-                    else { vault.CancelExport(); Notify("__exportDone", false); }
-                }
+                // the file is named after the note: FileDialogs keeps it out of Recent Items and the dialog history
+                string path = FileDialogs.Save(this, "Export", (ext.Length > 0 ? ext.TrimStart('.').ToUpperInvariant() + " file (*" + ext + ")|*" + ext + "|" : "") + "All files (*.*)|*.*", name);
+                if (path != null) vault.WriteExport(path);
+                else { vault.CancelExport(); Notify("__exportDone", false); }
             });
         }
 
@@ -358,12 +358,8 @@ namespace LocalNote
         {
             Ui(async () =>
             {
-                string path;
-                using (var d = new SaveFileDialog { FileName = title + ".pdf", Filter = "PDF (*.pdf)|*.pdf", OverwritePrompt = true })
-                {
-                    if (d.ShowDialog(this) != DialogResult.OK) return;
-                    path = d.FileName;
-                }
+                string path = FileDialogs.Save(this, "Export as PDF", "PDF (*.pdf)|*.pdf", title + ".pdf");
+                if (path == null) return;
                 // A hidden, script-free WebView renders the export page, then prints it straight to PDF.
                 var holder = new Form { ShowInTaskbar = false, Opacity = 0, Size = new Size(10, 10), StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) };
                 holder.HandleCreated += (s, e) => SetWindowDisplayAffinity(holder.Handle, 0x11);

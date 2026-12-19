@@ -52,8 +52,12 @@ namespace LocalNote
             return p;
         }
 
+        /// <summary>Tests only: behave as a PC without a TPM.</summary>
+        internal static bool SimulateMissing;
+
         public static bool Available()
         {
+            if (SimulateMissing) return false;
             try { NCryptFreeObject(OpenProvider()); return true; } catch { return false; }
         }
 

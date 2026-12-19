@@ -85,6 +85,10 @@ button{font:inherit; color:inherit; background:none; border:0; padding:0; cursor
 .searchbox input{flex:1; border:0; outline:0; background:none; font:inherit; color:var(--text); font-size:15px; min-width:0}
 .searchbox input::placeholder{color:var(--text3)}
 .searchbox input::-webkit-search-cancel-button,.searchbox input::-webkit-search-decoration{-webkit-appearance:none; display:none}
+.searchbox #searchInput{flex:1; outline:0; color:var(--text); font-size:15px; min-width:0; white-space:nowrap; overflow:hidden}
+.plain-field{white-space:pre-wrap; overflow-wrap:anywhere; cursor:text; position:relative}
+.searchbox .plain-field{white-space:nowrap}
+.plain-field.empty::before{content:attr(data-ph); color:var(--text3); position:absolute; left:0; top:0; pointer-events:none}
 .label{font-size:12.5px; font-weight:600; color:var(--text3); padding:18px 18px 6px; letter-spacing:.01em}
 .cards{display:flex; gap:10px; overflow-x:auto; padding:2px 14px 6px; scrollbar-width:none}
 .cards::-webkit-scrollbar{display:none}
@@ -344,7 +348,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
     <button class="tb-btn" id="folderMore" aria-label="Folder options" hidden></button>
   </header>
   <div class="scroll" id="homeScroll">
-    <div class="searchbox" id="searchBox" hidden><span id="searchIc"></span><input id="searchInput" type="search" placeholder="Search all pages" autocomplete="off" spellcheck="false"><button class="tb-btn" id="searchClose" style="width:28px;height:28px" aria-label="Close search"></button></div>
+    <div class="searchbox" id="searchBox" hidden><span id="searchIc"></span><div id="searchInput" class="plain-field" data-ph="Search all pages" role="searchbox" spellcheck="false"></div><button class="tb-btn" id="searchClose" style="width:28px;height:28px" aria-label="Close search"></button></div>
     <div id="homeList"></div>
     <div class="pad-bottom"></div>
   </div>
@@ -363,7 +367,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
     <div id="pageInner">
       <button id="iconBtn" hidden></button>
       <button id="addIcon"></button>
-      <textarea id="title" rows="1" placeholder="Untitled" autocapitalize="sentences" spellcheck="true"></textarea>
+      <div id="title" class="plain-field" data-ph="Untitled" role="textbox" autocapitalize="sentences" spellcheck="true"></div>
       <div id="editor" contenteditable="true" autocapitalize="sentences" spellcheck="true"></div>
       <div class="ph-float" id="phFloat" hidden></div>
       <div id="tapBelow"></div>
@@ -407,6 +411,9 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
       <div class="group">
         <button class="set-row" id="changePinRow"><span data-ic="key"></span><div class="set-main"><div class="set-t">Change PIN</div><div class="set-d">Pick a new 10-digit PIN</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="logRow"><span data-ic="log"></span><div class="set-main"><div class="set-t">Activity log</div><div class="set-d">When the app was opened, and on which device</div></div><span data-ic="chev"></span></button>
+        <button class="set-row" id="duressRow" hidden><span data-ic="trash"></span><div class="set-main"><div class="set-t">Emergency erase PIN</div><div class="set-d" id="duressSub">Off</div></div><span data-ic="chev"></span></button>
+        <div class="set-row" id="idleRow" hidden><span data-ic="lock"></span><div class="set-main"><div class="set-t">Lock when idle</div><div class="set-d">Minutes without your keyboard or mouse</div></div></div>
+        <div class="seg" id="idleSeg" hidden style="margin:0 14px 10px"></div>
         <button class="set-row" id="lockNowRow"><span data-ic="lock"></span><div class="set-main"><div class="set-t">Lock now</div><div class="set-d">Also locks by itself whenever you leave the app</div></div></button>
       </div>
       <div class="label">Import &amp; export</div>
@@ -421,6 +428,10 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
         <div class="set-row"><span data-ic="image"></span><div class="set-main"><div class="set-t">Images, videos &amp; sounds</div></div><span class="set-v" id="statImages">–</span></div>
         <div class="set-row"><span data-ic="shield"></span><div class="set-main"><div class="set-t">Encryption</div><div class="set-d" id="statEnc">AES-256-GCM</div></div><span class="set-v" id="statSize">–</span></div>
         <div class="set-row"><span data-ic="phone"></span><div class="set-main"><div class="set-t">This device</div><div class="set-d" id="statDevice">–</div></div></div>
+      </div>
+      <div id="pcBox" hidden>
+        <div class="label">This PC</div>
+        <div class="group" id="pcGroup"></div>
       </div>
       <div class="label">Danger zone</div>
       <div class="group">
@@ -766,7 +777,7 @@ function startSetup() {
   lockFoot('restore');
   Pad.set({
     title: 'Create a PIN',
-    sub: "Choose " + S.newPinLength + " digits. You'll need them every time you open LocalNote.",
+    sub: "Choose " + S.newPinLength + " digits. You'll need them every time you open LocalNote." + noTpmNote(),
     onEnter: first => {
       Pad.set({
         title: 'Confirm your PIN', sub: 'Enter the same ' + S.newPinLength + ' digits again.', onCancel: startSetup,
@@ -785,11 +796,14 @@ function startSetup() {
   });
 }
 
+/* Windows: a vault without a TPM is only as strong as the PIN against a copy of its files: say so where the PIN is typed. */
+function noTpmNote() { return S.noTpm ? '. Reduced protection: this PC has no security chip (TPM), so someone with a copy of the files can try PINs offline.' : ''; }
+
 function startUnlock(wait) {
   wipe();
   showScreen('lock');
   lockFoot('forgot');
-  Pad.set({ title: 'Enter PIN', sub: 'LocalNote is locked', onEnter: unlockWith, len: S.pinLength });
+  Pad.set({ title: 'Enter PIN', sub: 'LocalNote is locked' + noTpmNote(), onEnter: unlockWith, len: S.pinLength });
   if (wait > 0) Pad.lockout(wait); else Pad.clearLockout();
 }
 
@@ -802,8 +816,11 @@ async function unlockWith(pin) {
     if (!data || typeof data !== 'object') { api('lock'); return { error: "Your notes couldn't be read. Nothing was changed." }; }
     if (r.upgrade) { startUpgrade(data); return; }
     openVault(data);
+    // Windows: when it was last opened and wrong PINs since, so a stolen PIN being used gets noticed.
+    if (r.last > 0) toast('Last opened ' + fullDate(r.last) + (r.wrongSince ? ' · ' + r.wrongSince + ' wrong PIN' + (r.wrongSince === 1 ? '' : 's') + ' since' : ''), { ms: r.wrongSince ? 8000 : 3500 });
     return;
   }
+  if (r.error === 'reset') { startSetup(); return; } // the emergency erase PIN: everything is gone, as on a first run
   return authError(r);
 }
 
@@ -848,7 +865,7 @@ function startChangePin() {
             if (conf !== nw) { askNew(); return { error: "Those PINs didn't match. Try again." }; }
             Pad.msg('Updating…', false, true);
             const r = await api('changePin', { old: current, pin: nw });
-            if (r.ok) { current = ''; S.pinLength = S.newPinLength; showScreen('settings', true); renderSettings(); toast('PIN changed'); return; }
+            if (r.ok) { current = ''; S.pinLength = S.newPinLength; showScreen('settings', true); renderSettings(); toast(r.duressOff ? 'PIN changed. The emergency erase PIN was turned off: set it again if you want it.' : 'PIN changed', { ms: r.duressOff ? 6000 : 2500 }); return; }
             if (r.error === 'wrong_pin' || r.error === 'locked_out') { startChangePin(); return authError(r); }
             return authError(r);
           }
@@ -1027,6 +1044,31 @@ window.__secureKey = ch => {
   else if (ch === ' ' && (a.tagName === 'BUTTON' || a.getAttribute('role') === 'button')) a.click();
 };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented) { if (window.__back()) e.preventDefault(); } });
+
+/* Title and search boxes: one-line plain-text fields made from a contenteditable whose text always sits in a child element.
+   UI Automation reads a focused <input>/<textarea>'s value whatever aria-hidden says (F17 residual), but the page's hiding
+   (MainForm.Shim) does hide a focused editable's children, as it already does for the editor. `.value` works as before. */
+function plainField(el) {
+  el.contentEditable = 'true';
+  const set = v => { el.textContent = ''; el.append(v ? h('div', { text: v }) : h('div', {}, h('br'))); el.classList.toggle('empty', !v); };
+  Object.defineProperty(el, 'value', { get: () => el.textContent, set });
+  // plain text on one line: no formatting, line breaks, dropped or pasted HTML
+  el.addEventListener('beforeinput', e => {
+    if (/^format/.test(e.inputType) || e.inputType === 'insertFromDrop' || e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') e.preventDefault();
+  });
+  el.addEventListener('paste', e => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData.getData('text/plain') || '').replace(/\s*\n\s*/g, ' ')); });
+  el.addEventListener('input', () => {
+    if (el.childNodes.length !== 1 || el.firstChild.nodeName !== 'DIV') {
+      // text landed outside the child (e.g. everything deleted, then typed): put it back inside, caret at the end
+      set(el.textContent);
+      const r = document.createRange(); r.selectNodeContents(el.firstChild); r.collapse(false);
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    }
+    el.classList.toggle('empty', !el.textContent);
+  });
+  set('');
+  return el;
+}
 
 /* =========================================================== saving */
 let saveTimer = null;
@@ -2625,6 +2667,62 @@ async function approveFlow(W) {
 function renderThemeSeg() {
   for (const b of $$('#themeSeg button')) b.classList.toggle('on', b.dataset.t === S.theme);
 }
+function renderIdleSeg(min) {
+  for (const b of $$('#idleSeg button')) b.classList.toggle('on', +b.dataset.m === min);
+}
+/* Windows: what happens to memory and the disk outside the app (page file, hibernation), and what to do about it. */
+function renderPc(pc) {
+  const g = $('#pcGroup'); g.textContent = '';
+  const row = (ic, t, d, v) => g.append(h('div', { class: 'set-row' }, icon(ic), h('div', { class: 'set-main' }, h('div', { class: 'set-t', text: t }), h('div', { class: 'set-d', text: d })), h('span', { class: 'set-v', text: v })));
+  const bl = pc.bitlocker;
+  row('shield', 'Drive encryption (BitLocker)',
+    bl === 'on' ? 'Covers the page file and hibernation file, where Windows can keep note text from memory.'
+    : bl === 'suspended' ? 'Suspended: the drive key is stored unprotected until you resume it in Control Panel › BitLocker.'
+    : bl === 'off' ? 'While notes are open, Windows can copy them to the page file or hibernation file, which stay readable on the disk. Turn on BitLocker or Device encryption in Windows Settings.'
+    : "Couldn't be checked.",
+    bl === 'on' ? 'On' : bl === 'off' ? 'Off' : bl === 'suspended' ? 'Suspended' : '–');
+  if (bl === 'on') return;
+  row('page', 'Page file', pc.pagefileEncrypted ? 'Encrypted by Windows.' : 'Not encrypted. An administrator can turn this on: fsutil behavior set EncryptPagingFile 1', pc.pagefileEncrypted ? 'Encrypted' : 'Plain');
+  row('page', 'Hibernation file', pc.hiberfil ? "Present. If the PC hibernates while notes are open, they're written to it. Lock LocalNote before hibernating, or turn hibernation off (powercfg /h off, as administrator)." : 'Not present.', pc.hiberfil ? 'Present' : 'None');
+}
+function duressFlow(on) {
+  if (on) {
+    sheet([{ icon: 'trash', label: 'Turn off', onClick: async () => { const r = await api('clearDuress'); if (r.ok) { renderSettings(); toast('Emergency erase PIN turned off'); } } }],
+      { title: 'Emergency erase PIN', footer: 'Entering it on the lock screen erases every page, image and the log, then shows the first-run screen.' });
+    return;
+  }
+  dialog({ title: 'Emergency erase PIN', message: "A second PIN that silently erases everything when it's entered on the lock screen, for when someone forces you to open LocalNote. It must be at least 3 digits different from your real PIN, so a typo can't trigger it. What it can't do: someone who copied the disk beforehand may still recover deleted files, and erasing data you're legally required to hand over can itself be an offence.", confirm: 'Set it up' }).then(ok => {
+    if (!ok) return;
+    closeAllOverlays(); showScreen('lock', true); lockFoot('');
+    const cancel = () => { Pad.clearLockout(); showScreen('settings', true); renderSettings(); };
+    let current = '';
+    const askNew = () => Pad.set({
+      title: 'Emergency erase PIN', sub: 'Choose ' + S.newPinLength + ' digits, at least 3 different from your PIN.', onCancel: cancel,
+      onEnter: d1 => {
+        Pad.set({
+          title: 'Confirm emergency PIN', sub: 'Enter it again.', onCancel: cancel,
+          onEnter: async d2 => {
+            if (d2 !== d1) { askNew(); return { error: "Those didn't match. Try again." }; }
+            Pad.msg('Saving…', false, true);
+            const r = await api('setDuress', { pin: current, duress: d2 });
+            if (r.ok) { current = ''; cancel(); toast('Emergency erase PIN set'); return; }
+            if (r.error === 'too_close') { askNew(); return { error: 'Too close to your real PIN: change at least 3 digits.' }; }
+            return authError(r);
+          }
+        });
+      }
+    });
+    Pad.set({
+      title: 'Current PIN', sub: 'Enter the PIN you use now.', onCancel: cancel, len: S.pinLength,
+      onEnter: async pin => {
+        Pad.msg('Checking…', false, true);
+        const r = await api('verify', pin);
+        if (!r.ok) return authError(r);
+        current = pin; askNew();
+      }
+    });
+  });
+}
 async function renderSettings() {
   renderThemeSeg();
   if (!S.data) return;
@@ -2637,6 +2735,13 @@ async function renderSettings() {
     $('#statImages').textContent = r.imgCount ? r.imgCount + ' · ' + fmtSize(r.imgBytes) : 'None';
     $('#statEnc').textContent = 'AES-256-GCM' + (r.kdf ? ' · ' + r.kdf + ' ' + S.pinLength + '-digit PIN' : '') + (r.hardware ? ' · locked to this PC’s TPM' : ' · no TPM found: PIN only');
     $('#statDevice').textContent = r.device || '–';
+    if (window.__win) {
+      $('#idleRow').hidden = $('#idleSeg').hidden = $('#duressRow').hidden = $('#pcBox').hidden = false;
+      renderIdleSeg(r.idleMin);
+      $('#duressSub').textContent = r.duress ? 'On: entering it on the lock screen erases everything' : 'Off';
+      $('#duressRow').onclick = () => duressFlow(r.duress);
+      if (r.pc) renderPc(r.pc);
+    }
   }
 }
 
@@ -2676,6 +2781,7 @@ function boot() {
   for (const [t, label, ic] of [['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['system', 'System', 'auto']]) {
     $('#themeSeg').append(h('button', { 'data-t': t, onclick: () => setTheme(t) }, icon(ic), label));
   }
+  for (const m of [1, 2, 5, 10, 15]) $('#idleSeg').append(h('button', { 'data-m': m, onclick: async () => { const r = await api('setIdle', String(m)); if (r.ok) renderIdleSeg(m); } }, m + ' min'));
 
   $('#forgot').onclick = forgotFlow;
   $('#searchBtn').onclick = () => { if ($('#searchBox').hidden) openSearch(); else closeSearch(); };
@@ -2716,7 +2822,8 @@ function boot() {
     deselectImage();
   }, true);
 
-  const title = $('#title');
+  plainField($('#searchInput'));
+  const title = plainField($('#title'));
   title.addEventListener('beforeinput', e => {
     if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') {
       e.preventDefault();
@@ -2743,6 +2850,7 @@ function boot() {
   api('status').then(st => {
     if (st.newPinLength) S.newPinLength = st.newPinLength;
     S.pinLength = st.pinLength || S.newPinLength;
+    S.noTpm = st.tpm === false;
     if (!st.ok || !st.setup) startSetup(); else startUnlock(st.wait);
     if (W.mode === 'moved' && st.setup) $('#lockSub').textContent = 'LocalNote was moved to a new place. Enter your PIN to allow it.';
   });

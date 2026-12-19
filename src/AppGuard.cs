@@ -265,14 +265,22 @@ namespace LocalNote
         /// <summary>
         /// From now on only Microsoft-signed DLLs load into the app, and Windows' legacy injection points (global hook DLLs,
         /// AppInit_DLLs) are off: the usual ways malware gets code into a process. Can't be undone for the process.
-        /// Side effect: third-party Explorer add-ons don't show in the app's file dialogs. Returns false if Windows refused either.
+        /// Side effect: third-party Explorer add-ons don't show in the app's file dialogs. Returns false if Windows refused any of them.
         /// </summary>
         public static bool HardenProcess()
         {
             int signedOnly = 1 /* MicrosoftSignedOnly */, noExtensionPoints = 1 /* DisableExtensionPoints */;
             bool a = SetProcessMitigationPolicy(8 /* ProcessSignaturePolicy */, ref signedOnly, 4);
             bool b = SetProcessMitigationPolicy(6 /* ProcessExtensionPointDisablePolicy */, ref noExtensionPoints, 4);
-            return a && b;
+            // Also (0.8.0): no DLLs from network shares or low-integrity (downloaded/sandbox-written) files, System32 first in
+            // the DLL search; only system fonts (font files are a classic parser exploit route); a forged or stale handle
+            // ends the process instead of quietly hitting another object. Not dynamic-code blocking: .NET's JIT needs it.
+            int images = 0x7 /* NoRemoteImages | NoLowMandatoryLabelImages | PreferSystem32Images */, fonts = 1 /* DisableNonSystemFonts */,
+                handles = 0x3 /* RaiseExceptionOnInvalidHandleReference | HandleExceptionsPermanentlyEnabled */;
+            bool c = SetProcessMitigationPolicy(10 /* ProcessImageLoadPolicy */, ref images, 4);
+            bool d = SetProcessMitigationPolicy(9 /* ProcessFontDisablePolicy */, ref fonts, 4);
+            bool e = SetProcessMitigationPolicy(3 /* ProcessStrictHandleCheckPolicy */, ref handles, 4);
+            return a && b && c && d && e;
         }
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, int rev, out IntPtr sd, IntPtr size);

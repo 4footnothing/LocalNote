@@ -42,9 +42,12 @@ A copy of the exe never carries notes. Opening a copy says so.
 - **Notes on disk.** The key is encrypted with your PIN (Argon2id) and then by a TPM key that only opens with a value derived from your PIN. Admin rights don't open it, copying the files to another PC doesn't open it, and the TPM's anti-guessing limit slows PIN guessing.
 - **Screen capture, sharing, streaming, remote viewers.** The window is excluded from capture (`WDA_EXCLUDEFROMCAPTURE`) and shows as nothing. If Windows can't do that, the app won't open.
 - **Keyloggers.** While the window is in front, typed characters are taken off the keyboard with a low-level hook and handed to the app directly, so other programs' hooks, raw input and key polling don't get them. The PIN pad also shuffles after every digit. Keys 1–0 pick button *positions*, so even a logger that does see keys only learns positions.
-- **Programs reading the window's text.** The page is hidden from UI Automation, locked or unlocked (the PIN pad layout, the note list and the note you're typing in aren't exposed). **Limitation (F17):** a note's title can be read while its title box has focus — see SECURITY.md. Screenshots are still blocked regardless.
+- **Programs reading the window's text.** The page is hidden from UI Automation, locked or unlocked: the PIN pad layout, the note list, the note you're typing in and, since 0.8.0, the title and search boxes while you type in them (F33). Screenshots are blocked regardless.
 - **Clipboard.** Text you copy or cut in the app is kept out of clipboard history (Win+V), the cloud clipboard and clipboard managers that honour Windows' privacy flag. It's cleared after a minute, or when the app locks, unless you've copied something else since.
-- **Walking away.** The app locks after 5 minutes without keyboard or mouse input, after about a minute behind another program's window, and also when it's minimised or closed, when Windows locks, and when the PC sleeps.
+- **Walking away.** The app locks after 5 minutes without keyboard or mouse input (Settings › Lock when idle: 1 to 15 minutes), after about a minute behind another program's window, when the screen saver starts, and also when it's minimised or closed, when Windows locks, on a user switch or Remote Desktop disconnect, and when the PC sleeps or hibernates. Win+L locks Windows and the app together. Windows' *Dynamic Lock* (Settings › Accounts › Sign-in options) locks both when your paired phone goes out of range.
+- **Someone forcing you to open it.** Settings › Emergency erase PIN (off by default): a second PIN that erases everything when entered on the lock screen and leaves the app looking freshly installed. It doesn't stop someone who copied the disk beforehand.
+- **Files outside the app.** Export and import file names (which are note titles) aren't recorded in Recent Items or the file dialogs' history. The data folder is excluded from Windows Search. Settings › This PC shows whether BitLocker, page-file encryption and hibernation leave note text readable on the disk.
+- **Noticing a stolen PIN.** After each unlock, the app shows when it was last opened and how many wrong PINs were entered since.
 - **Code injected into the app.** Only Microsoft-signed DLLs can load into it, and Windows' legacy injection points (global hook DLLs, AppInit_DLLs) are switched off for it. Third-party Explorer add-ons don't show in its file dialogs as a result.
 - **Memory while unlocked.** The app and the WebView2 processes holding your notes refuse to be read, dumped, debugged or injected into by other programs, including ones running as you. Administrators are the exception (see Limits).
 - **Photos, videos and sounds.** Location, date, camera model and other metadata are removed when you add them, and file names aren't kept (F32). Clips play from memory; nothing decrypted is written to disk.
@@ -64,13 +67,22 @@ A copy of the exe never carries notes. Opening a copy says so.
 - Videos and sounds stay on this PC when you transfer to a phone (the phone app shows pictures only), and Word, text and PDF exports show them as [Video] or [Sound]. Videos the PC can't decode (for example HEVC from newer iPhones without Windows' HEVC extension) are kept but say they can't be played.
 - Windows' file dialogs (choose files, save export) aren't hidden from capture. They show file names, not notes.
 - Wrong PINs count toward the TPM anti-guessing limit that **Windows Hello PIN sign-in shares**. After several wrong PINs, both pause for a while.
-- On a PC **without a TPM**, only the PIN layer protects the notes (Settings says so). Someone with a copy of the files can then guess offline. Argon2id makes each guess expensive, but trying all 10 billion PINs is within reach of a well-equipped attacker (roughly days to months of GPU time).
+- On a PC **without a TPM**, only the PIN layer protects the notes (the lock screen and Settings say so). Someone with a copy of the files can then guess offline. Since 0.8.0 each guess costs 512 MiB of memory and about a second (Argon2id t=4), 8 times the memory and about 10 times the time of before, which raises the cost of trying all 10 billion PINs but doesn't put it out of reach of a determined attacker. BitLocker is the real fix there: without the drive key, there are no files to copy.
+- A **transfer file** (`.pnt`) is protected only by your 10-digit PIN (Argon2id 64 MiB, the Android app's setting), with no TPM. Anyone who gets a copy can try PINs offline, and the PIN they find also opens the vault on this PC. Keep transfer files on you and delete them once used (the app deletes them after a restore and when it locks).
+- **Exports** (Word, text, PDF) aren't encrypted: that's what makes them open in other apps. Windows may also make a thumbnail of a PDF or Word file when you browse to it in Explorer.
 - Clipboard managers that ignore Windows' privacy flag can still read what you copy while it's on the clipboard. Copying from the app gives plain text (no formatting), the same as pasting into it.
 - The app's own wrong-PIN wait time is stored unencrypted, so malware running as you could reset it. The TPM's anti-guessing limit can't be reset that way.
 
 ## Changes
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag and a GitHub release.
+
+**0.8.0, 19 December 2026** (hardening against the threat model's remaining limits; F33–F39 in SECURITY.md)
+- Emergency erase PIN (optional), "last opened" notice after each unlock, idle lock from 1 to 15 minutes, lock when the screen saver starts.
+- Title and search boxes hidden from UI Automation while you type (F33). Export and import file names no longer go into Recent Items or the dialog history (F34).
+- The data key is kept encrypted in memory and opened only for each operation; more Windows protections against code injection (F35).
+- PCs without a TPM: a visible notice on the lock screen, and much heavier PIN stretching, applied to older vaults at their next unlock after a checked backup (F36).
+- Settings › This PC shows BitLocker, page-file encryption and hibernation status. The data folder is excluded from Windows Search. The build prints the exe's SHA-256, published with each release.
 
 **0.7.0, 18 December 2026**
 - Videos and sounds in notes (MP4, MOV, M4V, M4A, MP3, WAV), encrypted like pictures and stripped of location, dates and device details (F32). Photos were already stripped; that's now tested.
