@@ -1,6 +1,6 @@
 # LocalNote for Windows
 
-The Android Private Notes app, rebuilt for Windows 10/11 as one file: `out\LocalNote.exe`.
+The Android LocalNote app, rebuilt for Windows 10/11 as one file: `out\LocalNote.exe`.
 It uses the same page, the same encryption (AES-256-GCM, Argon2id t=3 / 64 MiB / 4 lanes, 10-digit PIN) and the same `.pnt` transfer file, so notes move both ways between the phone and the PC.
 
 ## Build
@@ -13,7 +13,7 @@ It uses the same page, the same encryption (AES-256-GCM, Argon2id t=3 / 64 MiB /
 UI tests drive the test build with `test\ui.ps1` (`Install-App`, `Enter-Pin`, `Click`, `Remove-App`). The normal build hides its page from UI Automation, so it can't be scripted.
 
 ```powershell
-.\test\run-tests.ps1 -JavaHarness <folder with the compiled Android interop harness: classes\ + json.jar> -Samples <Android app's test\samples>
+.\test\run-tests.ps1   # needs a JDK: builds the Java interop harness from ..\Android and uses its test\samples
 ```
 
 The tests check Argon2 against RFC 9106 and the Android Java code, `.pnt` files both ways
@@ -75,7 +75,11 @@ A copy of the exe never carries notes. Opening a copy says so.
 
 ## Changes
 
-Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag and a GitHub release.
+Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag (`windows-a.b.c` since 0.8.1) and a GitHub release.
+
+**0.8.1, 20 December 2026**
+- The phone app is now called LocalNote too: the transfer screens say so. The transfer file name is unchanged, so Private Notes 1.3 phones still work.
+- Source moved into the `Windows/` folder of the repo, beside the Android and Linux versions.
 
 **0.8.0, 19 December 2026** (hardening against the threat model's remaining limits; F33–F39 in SECURITY.md)
 - Emergency erase PIN (optional), "last opened" notice after each unlock, idle lock from 1 to 15 minutes, lock when the screen saver starts.
@@ -119,7 +123,7 @@ Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = upd
 - Locks after about a minute in the background; only Microsoft-signed DLLs load into the app; the build checks the SHA-512 of the compiler and WebView2 packages it downloads.
 - Activity log is now encrypted with your PIN. A red-team test found the log could be read without the PIN (it leaked the PC name and your unlock/wrong-PIN history, though never note content). The history now needs the PIN; only wrong-PIN attempts made while locked sit in a small file readable without it, and they fold into the main log when you next unlock.
 - `build.ps1 -E2E` makes a test-only build for UI tests (`test\ui.ps1`).
-- WebP/HEIC images aren't decoded on Windows. The app can't build or install the Android APK; the phone needs Private Notes already installed.
+- WebP/HEIC images aren't decoded on Windows. The app can't build or install the Android APK; the phone needs LocalNote (or Private Notes 1.3) already installed.
 
 ## License
 

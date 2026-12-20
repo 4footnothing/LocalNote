@@ -900,7 +900,7 @@ async function findOnPhone() {
   dialog({ title: 'No transfer file found', cancel: null, message: {
     no_device: 'No phone was found. Connect it with a USB cable, unlock it, tap the USB notification and choose “File transfer”.',
     no_storage: 'The phone is locked or hasn’t allowed access. Unlock it and tap Allow if it asks about access to phone data.',
-    none: 'There’s no Private Notes transfer file in the phone’s Download folder. On the phone, open Private Notes › Settings › Transfer to another phone › Save the transfer files, then try again.'
+    none: 'There’s no Private Notes transfer file in the phone’s Download folder. On the phone, open LocalNote › Settings › Transfer to another phone › Save the transfer files, then try again.'
   }[r.error] || 'The file couldn’t be copied from the phone. Try again, or copy it to this PC yourself and choose it.' });
 }
 window.__transferPicked = json => {
@@ -2590,7 +2590,7 @@ function renderTransfer() {
       h('p', { class: 'lead', text: 'Packs everything in LocalNote (pages, folders, images and the activity log) into one encrypted transfer file, for your Android phone or another Windows PC. Your notes stay on this PC too.' }),
       h('div', { class: 'label', text: 'You’ll need' }),
       h('ol', { class: 'steps' },
-        li('For an ', b('Android phone'), ': a USB cable, and Private Notes installed on the phone.'),
+        li('For an ', b('Android phone'), ': a USB cable, and LocalNote installed on the phone.'),
         li('For ', b('another PC'), ': a USB stick, or any folder you can reach from both.'),
         li('Your ', b(S.pinLength + '-digit PIN'), '. The other device asks for the same PIN.')),
       h('div', { class: 'box info' }, b('How it’s protected: '), 'the file is encrypted with AES-256 and your PIN (Argon2id). Without the PIN it can’t be opened. The other device deletes it once restored. There, your notes are locked to that device’s own security chip.'),
@@ -2617,12 +2617,12 @@ function renderTransfer() {
       h('p', { class: 'lead', text: usb ? 'The transfer file is now in the phone’s Download folder. You can unplug the cable.' : 'Two files were saved: LocalNote.exe and the encrypted transfer file.' }),
       h('div', { class: 'label', text: usb ? 'Now, on the phone' : 'Now, on the other device' }),
       usb ? h('ol', { class: 'steps' },
-        li('Open Private Notes. If it already has notes, erase them first in Settings (or use a phone that hasn’t set it up yet).'),
+        li('Open LocalNote. If it already has notes, erase them first in Settings (or use a phone that hasn’t set it up yet).'),
         li('Tap ', b('Restore from another phone'), '.'),
         li('Choose ', b('Private Notes transfer….pnt'), ' in Download and enter your PIN.'))
       : h('ol', { class: 'steps' },
         li('Another PC: run ', b('LocalNote.exe'), ', click ', b('Restore from another device'), ', choose the .pnt file and enter your PIN.'),
-        li('An Android phone: put the .pnt file in the phone’s Download folder, then in Private Notes tap ', b('Restore from another phone'), '.')),
+        li('An Android phone: put the .pnt file in the phone’s Download folder, then in LocalNote tap ', b('Restore from another phone'), '.')),
       h('div', { class: 'box info', text: 'Your notes are still on this PC. If you no longer need them here, use Erase all notes in Settings once the other device is set up.' }),
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: endTransfer }, 'Done')));
   }
