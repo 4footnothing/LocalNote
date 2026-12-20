@@ -1,4 +1,5 @@
-tools/
+**/tools/*
+!/Android/tools/*.java
 out/
 build/
 __pycache__/

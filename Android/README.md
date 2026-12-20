@@ -1,0 +1,30 @@
+# LocalNote for Android
+
+The original LocalNote app (called "Private Notes" up to 1.3). Android 8 or later, no internet permission.
+Notes are encrypted with AES-256-GCM under a key from a 10-digit PIN (Argon2id) and the Android Keystore.
+
+## Build
+
+```powershell
+.\build.ps1   # → out\LocalNote.apk, signed with keys\release.p12
+```
+
+Needs JDK 17+ on PATH. No Gradle or Android Studio: the first run downloads the Android 14 platform jar, aapt2, d8 and apksig
+from Google into `tools\` and refuses any file that doesn't match its pinned SHA-256.
+
+`keys\` holds the signing key and its password and is **not in git**. Keep a backup of it somewhere safe: an APK signed with a
+different key can't update the installed app, so losing it means uninstalling (and losing the notes on that phone).
+
+The package id stays `app.privatenotes` so 1.4.0 installs over 1.3 and keeps its notes.
+
+## Tests
+
+`test\jvm` has JVM tests that load the app classes by reflection (run them with `build\classes`, `tools\android.jar` and the
+`test\jvm\org\json` stand-ins on the classpath). The `test\*.py` UI tests need Python and Playwright.
+
+## Changes
+
+- **1.4.0** Renamed to LocalNote (name on the phone, screens, the install file sent to another phone). Builds on Windows with `build.ps1`.
+  Kept on purpose for compatibility: the `Private Notes transfer ….pnt` file name, which other devices look for, and the
+  Word export's author field.
+- **1.3** 10-digit PINs, Argon2id, transfer to another phone over USB.

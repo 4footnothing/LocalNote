@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- page -->
+    <path android:fillColor="#FFFFFF" android:strokeColor="#191919" android:strokeWidth="3.4"
+        android:strokeLineJoin="round"
+        android:pathData="M40,31 L58,31 L68,41 L68,71 A4,4 0 0 1 64,75 L40,75 A4,4 0 0 1 36,71 L36,35 A4,4 0 0 1 40,31 Z" />
+    <path android:strokeColor="#191919" android:strokeWidth="3.4" android:strokeLineJoin="round"
+        android:pathData="M58,31 L58,39 A2,2 0 0 0 60,41 L68,41" />
+    <path android:strokeColor="#191919" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M43,50 L60,50 M43,57 L60,57 M43,64 L51,64" />
+    <!-- lock badge -->
+    <path android:fillColor="#191919"
+        android:pathData="M66,60 A11,11 0 1 1 65.99,60 Z" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2.2" android:strokeLineCap="round"
+        android:pathData="M62.6,70 L62.6,67.4 A3.4,3.4 0 0 1 69.4,67.4 L69.4,70" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M61.5,69.5 L70.5,69.5 A1.5,1.5 0 0 1 72,71 L72,76 A1.5,1.5 0 0 1 70.5,77.5 L61.5,77.5 A1.5,1.5 0 0 1 60,76 L60,71 A1.5,1.5 0 0 1 61.5,69.5 Z" />
+</vector>
