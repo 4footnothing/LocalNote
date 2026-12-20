@@ -1,6 +1,6 @@
 LOCALNOTE - TECHNICAL OVERVIEW FOR REVIEWERS
 =============================================
-Updated 20 December 2026. Covers Windows 0.11.0, Linux 0.4.0 and Android 1.8.0.
+Updated 20 December 2026. Covers Windows 0.12.0, Linux 0.5.0 and Android 1.8.0.
 
 This file describes the whole project so another reviewer (human or AI model) can give informed
 reviews and suggestions without reading all the code first. It states what the app does, how it is
@@ -214,11 +214,18 @@ Transfer file (.pnt), identical on all platforms:
   body  : chunks of up to 1 MiB, each AES-256-GCM, iv = noncePrefix | chunkIndex, associated data =
           header | chunkIndex | finalFlag (prevents reordering, truncation and header tampering).
   payload (decrypted): "PNP1" then records kind | name | length | data: meta (device, theme, app
-          version "1.3"), data (the notes JSON), log, images. Ends with kind 0.
+          version "1.3"; a backup adds backup:true), data (the notes JSON), log, images, and in a
+          backup kind 5 = video/sound clips (up to 128 MiB each; older readers skip unknown kinds). Ends
+          with kind 0. Desktops read every file back (decrypt and count records) before offering it.
   The file name "Private Notes transfer <date>.pnt" is kept on purpose: older phones and the
   Windows/Linux "find on phone" feature search for it.
-  Only KDF parameters, salt and PIN length are readable. Videos and sounds aren't included (the phone
-  app shows pictures only). The source device KEEPS its notes after a transfer. The target refuses to
+  Only KDF parameters, salt and PIN length are readable. A transfer leaves videos and sounds behind
+  (the phone app shows pictures only).
+  Backup (Windows 0.12.0, Linux 0.5.0; Settings > Back up everything): the same format with the clips,
+  Argon2id 512 MiB t=4 (the no-TPM vault setting), optional backup code (kdfType 3, off by default:
+  a lost code loses the backup), named "LocalNote backup <date>.pnt", saved with the app to a picked
+  folder; the saved copy is compared (SHA-256) with the checked original. Restored like a transfer,
+  but the backup file is not deleted. It opens with the PIN at backup time. The source device KEEPS its notes after a transfer. The target refuses to
   restore over existing notes, and deletes its copy of the .pnt after a successful restore; the pages
   remind the user to delete copies left on the phone or a stick.
 
@@ -510,8 +517,9 @@ Rejected, with reasons:
 - A vault integrity checker: a transfer already reads and verifies every image.
 - Directory fsync after the atomic rename: ext4 already handles replace-by-rename (low value).
 
-Done since: data-key rotation on PIN change (0.11.0 / 0.4.0 / 1.8.0).
-Deferred: encrypted backup, "recently deleted", printed recovery
+Done since: data-key rotation on PIN change (0.11.0 / 0.4.0 / 1.8.0); encrypted backup including
+videos and sounds (0.12.0 / 0.5.0, desktop only).
+Deferred: "recently deleted", printed recovery
 code, hiding whether an erase PIN is set, Linux media byte ranges, WebKit sandbox (bwrap), Linux
 packaging, golden fixtures/fuzzing/drift-check script, Linux TPM, Android StrongBox /
 setUnlockedDeviceRequired (needs a Keystore key migration).
@@ -574,9 +582,9 @@ Please respect:
 - The decisions in section 10 and the rejections in section 11.
 - Never suggest committing the Android signing key, real names or emails.
 
-Open questions (the agreed next step is 1):
-1. An encrypted backup that includes videos and sounds (reuse the .pnt record format with a new
-   record kind, heavy KDF since only desktops open it, decrypt-verify after writing).
+Open questions (no next step agreed yet):
+1. Backups on Android (the phone has no videos or sounds; a transfer file already covers it), or
+   scheduled/reminded backups on desktop.
 2. Linux TPM support (tpm2-tss or /dev/tpmrm0 directly) to match Windows' hardware-bound vaults.
 3. Android: StrongBox and setUnlockedDeviceRequired for the Keystore key (needs a migration).
 4. Sharing the core between Windows and Linux (one C# library) vs the current separate copies, or a
