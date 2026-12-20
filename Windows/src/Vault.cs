@@ -614,10 +614,15 @@ namespace LocalNote
             return Directory.GetFiles(imgDir, "*.bin").Where(f => ValidImageId(Path.GetFileNameWithoutExtension(f)));
         }
 
-        /// <summary>Checks the PIN again, then writes everything into one encrypted transfer file.</summary>
-        JObj PrepareTransfer(string pin)
+        /// <summary>
+        /// Checks the PIN again, then writes everything into one encrypted transfer file. arg: {"pin":"…","code":true} (or just the PIN).
+        /// With code, a new transfer code is mixed into the key and returned once for the page to show; it isn't kept anywhere.
+        /// </summary>
+        JObj PrepareTransfer(string arg)
         {
             if (box == null) return JObj.Err("locked");
+            string pin = arg; bool useCode = false;
+            if (arg.StartsWith("{")) { var a = Json.Obj(arg); pin = Json.Str(a, "pin"); useCode = Json.Bool(a, "code"); }
             var v = Verify(pin);
             if (!v.IsOk) return v;
             Parsed p = Parse(File.ReadAllBytes(file));
@@ -626,18 +631,19 @@ namespace LocalNote
             var all = ImageFiles().ToList();
             var ids = all.Where(f => !IsMedia(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList(); // the phone app shows pictures only: clips stay here
             var meta = new JObj().Put("device", Device()).Put("created", NowMs()).Put("app", "1.3").Put("theme", ThemePref()).Put("images", ids.Count);
+            string code = useCode ? Transfer.NewCode() : null;
             DeleteTransferFiles();
             Directory.CreateDirectory(transferDir);
             string output = Path.Combine(transferDir, "transfer.pnt");
             try
             {
                 using (var fs = new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
-                    Transfer.Write(fs, pin, ARGON, meta.ToString(), Encoding.UTF8.GetString(plain), Json.Write(AllLog()), ids, ReadImage);
+                    Transfer.Write(fs, pin, code, Transfer.ARGON_TRANSFER, meta.ToString(), Encoding.UTF8.GetString(plain), Json.Write(AllLog()), ids, ReadImage);
             }
             finally { Bytes.Wipe(plain); }
             transferFile = output;
-            Log("Transfer file created");
-            return JObj.Ok().Put("bytes", new FileInfo(output).Length).Put("images", ids.Count).Put("media", all.Count - ids.Count);
+            Log(code == null ? "Transfer file created" : "Transfer file created (with a transfer code)");
+            return JObj.Ok().Put("bytes", new FileInfo(output).Length).Put("images", ids.Count).Put("media", all.Count - ids.Count).Put("code", code == null ? "" : Transfer.FormatCode(code));
         }
 
         /// <summary>Saves the transfer file and a copy of this app into a folder the person picked (USB stick, another drive…).</summary>
@@ -669,7 +675,7 @@ namespace LocalNote
             {
                 using (var fs = File.OpenRead(path)) restoreHeader = Transfer.ReadHeader(fs);
                 restorePath = path;
-                json = JObj.Ok().Put("name", name).Put("pinLength", restoreHeader.PinLength).ToString();
+                json = JObj.Ok().Put("name", name).Put("pinLength", restoreHeader.PinLength).Put("code", restoreHeader.NeedsCode).ToString();
             }
             catch
             {
@@ -691,14 +697,18 @@ namespace LocalNote
             public void Image(string id, byte[] bytes) { if (!ValidImageId(id)) return; vault.StoreImage(id, bytes); Stored.Add(id); }
         }
 
-        JObj RestoreTransfer(string pin)
+        /// <summary>arg: {"pin":"…","code":"…"} (or just the PIN, for a file without a code).</summary>
+        JObj RestoreTransfer(string arg)
         {
+            string pin = arg, code = null;
+            if (arg.StartsWith("{")) { var a = Json.Obj(arg); pin = Json.Str(a, "pin"); code = Json.Str(a, "code"); }
             if (File.Exists(file)) return JObj.Err("exists");
             if (restorePath == null || restoreHeader == null) return JObj.Err("no_file");
             if (pin == null || !Regex.IsMatch(pin, "^[0-9]+\\z") || pin.Length != restoreHeader.PinLength) return JObj.Err("bad_pin");
+            if (restoreHeader.NeedsCode && (code = Transfer.NormalizeCode(code)) == null) return JObj.Err("bad_code");
             Stream input;
             try { input = File.OpenRead(restorePath); } catch { return JObj.Err("no_file"); }
-            JObj r = RestoreFrom(input, pin);
+            JObj r = RestoreFrom(input, pin, code);
             if (!r.IsOk) return r;
             bool deleted = false;
             try { File.Delete(restorePath); deleted = !File.Exists(restorePath); } catch { }
@@ -707,7 +717,9 @@ namespace LocalNote
         }
 
         /// <summary>The restore itself, given the transfer file's bytes. Closes the stream.</summary>
-        public JObj RestoreFrom(Stream input, string pin)
+        public JObj RestoreFrom(Stream input, string pin) { return RestoreFrom(input, pin, null); }
+
+        public JObj RestoreFrom(Stream input, string pin, string code)
         {
             if (File.Exists(file)) { input.Dispose(); return JObj.Err("exists"); }
             byte[] key = Rand.Bytes(32);
@@ -717,7 +729,7 @@ namespace LocalNote
             string failure = null;
             try
             {
-                Transfer.Read(new BufferedStream(input, 1 << 16), pin, sink);
+                Transfer.Read(new BufferedStream(input, 1 << 16), pin, code, sink);
                 if (sink.DataJson == null) failure = "damaged";
             }
             catch (Transfer.WrongPin) { failure = "wrong_pin"; }

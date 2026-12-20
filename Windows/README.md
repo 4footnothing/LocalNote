@@ -78,6 +78,9 @@ A copy of the exe never carries notes. Opening a copy says so.
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag (`windows-a.b.c` since 0.8.1) and a GitHub release.
 
+**0.10.0, 20 December 2026**
+- A one-time transfer code, on by default: a random 16-character code (80 bits) shown once when the transfer file is made and asked for, with the PIN, when it is restored. A copy of a coded file can't be cracked by guessing PINs. Typing it is forgiving (case, spaces, dashes, O/0 and I/1). Older versions can't open coded files, so the option can be turned off. Files without a code use heavier Argon2id (128 MiB, t=4). Readable by Linux 0.3.0 and Android 1.7.0 and newer.
+
 **0.9.0, 20 December 2026** (from three outside reviews; F40–F41 in SECURITY.md)
 - The app's threads are shielded like its processes (F40): before, any program running as you could suspend a thread of the app or of WebView2 and change its registers, enough to run code inside the shielded app. The watchdog also watches thread handles now.
 - The PIN check for Explorer's move/delete prompt runs in a fresh copy that no other program holds a handle to (F41): before, any program could open that genuine PIN prompt while able to read its memory.
