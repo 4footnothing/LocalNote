@@ -1,2 +1,10 @@
-/tools/
-/out/
+tools/
+out/
+build/
+__pycache__/
+# Android signing key: never commit it
+/Android/keys/
+# Local files in Desktop\Secure that aren't part of the repo
+/LocalNote/
+/prompt*.txt
+/PrivateNotes-source.zip
