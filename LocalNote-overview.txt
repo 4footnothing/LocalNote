@@ -1,6 +1,6 @@
 LOCALNOTE - TECHNICAL OVERVIEW FOR REVIEWERS
 =============================================
-Updated 20 December 2026. Covers Windows 0.10.0, Linux 0.3.0 and Android 1.7.0.
+Updated 20 December 2026. Covers Windows 0.11.0, Linux 0.4.0 and Android 1.8.0.
 
 This file describes the whole project so another reviewer (human or AI model) can give informed
 reviews and suggestions without reading all the code first. It states what the app does, how it is
@@ -191,6 +191,13 @@ Wrong PINs: 5 free attempts, then app-level waits doubling from 30 s to 15 min, 
 TPM's own lockout. No wipe-after-N (owner's decision, see 10). During a wait the PIN pad stays usable:
 a normal PIN typed then isn't checked or counted, but the emergency erase PIN still works (it's
 checked before the wait).
+
+PIN change = new data key (Windows 0.11.0, Linux 0.4.0, Android 1.8.0): every blob and the main log are
+written under the new key as "*.new" beside the originals, vault.bin is replaced in one rename (the switch),
+then the .new files move into place. At each unlock, leftover .new files that open with the current key move
+in, others are deleted, so a crash leaves the old PIN and key or the new ones, never a mix. An old copy of
+vault.bin plus the old PIN no longer opens current pictures, log or notes. (The no-TPM Argon2 upgrade keeps
+the key: same PIN.)
 
 Emergency erase PIN: set in Settings with the real PIN, must differ from it in at least 3 digits,
 turned off by a PIN change or upgrade. Entering it on the lock screen erases notes, images, the log
@@ -395,9 +402,6 @@ All platforms
 - The wrong-PIN counter and wait are unencrypted; same-user malware can reset the app-level wait
   (the TPM lockout on Windows can't be reset that way; without a TPM, malware could copy the vault
   and guess offline anyway).
-- Changing the PIN re-wraps the same data key: an old copy of vault.bin plus the old PIN still opens
-  current notes on Android and on PIN-only vaults (Windows with TPM is safe: the old TPM key is
-  deleted). Planned fix: rotate the data key on PIN change (section 13).
 - Coded transfer files need the new versions on both sides; the code must be written down at once.
 - Exporting removes protection from whatever is exported.
 - Each platform folder duplicates the core logic; fixes must be ported by hand.
@@ -506,7 +510,8 @@ Rejected, with reasons:
 - A vault integrity checker: a transfer already reads and verifies every image.
 - Directory fsync after the atomic rename: ext4 already handles replace-by-rename (low value).
 
-Deferred: data-key rotation on PIN change, encrypted backup, "recently deleted", printed recovery
+Done since: data-key rotation on PIN change (0.11.0 / 0.4.0 / 1.8.0).
+Deferred: encrypted backup, "recently deleted", printed recovery
 code, hiding whether an erase PIN is set, Linux media byte ranges, WebKit sandbox (bwrap), Linux
 packaging, golden fixtures/fuzzing/drift-check script, Linux TPM, Android StrongBox /
 setUnlockedDeviceRequired (needs a Keystore key migration).
@@ -569,14 +574,12 @@ Please respect:
 - The decisions in section 10 and the rejections in section 11.
 - Never suggest committing the Android signing key, real names or emails.
 
-Open questions (the agreed next steps are 1 and 2):
-1. Data-key rotation on PIN change (re-encrypt body, images and log under a new key), for Android and
-   PIN-only vaults.
-2. An encrypted backup that includes videos and sounds (reuse the .pnt record format with a new
+Open questions (the agreed next step is 1):
+1. An encrypted backup that includes videos and sounds (reuse the .pnt record format with a new
    record kind, heavy KDF since only desktops open it, decrypt-verify after writing).
-3. Linux TPM support (tpm2-tss or /dev/tpmrm0 directly) to match Windows' hardware-bound vaults.
-4. Android: StrongBox and setUnlockedDeviceRequired for the Keystore key (needs a migration).
-5. Sharing the core between Windows and Linux (one C# library) vs the current separate copies, or a
+2. Linux TPM support (tpm2-tss or /dev/tpmrm0 directly) to match Windows' hardware-bound vaults.
+3. Android: StrongBox and setUnlockedDeviceRequired for the Keystore key (needs a migration).
+4. Sharing the core between Windows and Linux (one C# library) vs the current separate copies, or a
    drift-check script against an allow-list of expected differences.
-6. Packaging for Linux (.desktop file, install.sh, later a Flatpak without network permission)
+5. Packaging for Linux (.desktop file, install.sh, later a Flatpak without network permission)
    without weakening the clean-start checks.

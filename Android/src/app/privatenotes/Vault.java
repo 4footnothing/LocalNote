@@ -446,6 +446,7 @@ public final class Vault {
         lockNow();
         dataKey = key;
         header = p.header;
+        try { finishRotation(); } catch (Exception ignored) { } // completes or discards a key rotation interrupted by a crash
         resetFailures();
         log("Unlocked");
         return ok().put("data", new String(plain, StandardCharsets.UTF_8)).put("upgrade", p.kdf.legacy());
@@ -501,13 +502,82 @@ public final class Vault {
     }
 
     /** Re-locks the current data key with a new PIN (Argon2id) and rewrites the vault with the new header. */
+    /**
+     * Locks the vault with a new PIN and a new data key (1.8.0; before, the same key was re-wrapped, so an old copy of vault.bin
+     * plus the old PIN still opened the current pictures, log and notes). Crash-safe, as on the desktop: every picture and the
+     * log are first written under the new key as "*.new" beside the originals; vault.bin is then replaced in one rename (the
+     * switch, in writeBody); only then do the .new files move into place. finishRotation at each unlock completes or discards an
+     * interrupted rotation, whichever matches the key now in vault.bin.
+     */
     private void rewrap(String newPin) throws Exception {
         Parsed p = parse(readAll(file));
         byte[] plain = decryptBody(dataKey, p);
-        byte[] salt = randomBytes(16);
-        header = buildHeader(salt, ARGON, wrap(newPin, salt, ARGON, dataKey));
-        writeBody(plain);
-        Arrays.fill(plain, (byte) 0);
+        byte[] newKey = randomBytes(32), oldKey = dataKey, oldHeader = header;
+        boolean switched = false;
+        try {
+            deleteTransferFiles(); // made under the old key
+            File[] imgs = imgDir.listFiles();
+            if (imgs != null) for (File f : imgs) {
+                String n = f.getName();
+                if (!n.endsWith(".bin") || !validImageId(n.substring(0, n.length() - 4))) continue;
+                byte[] all = readAll(f), magic = Arrays.copyOf(all, 4), aad = concat(magic, n.substring(0, n.length() - 4).getBytes(StandardCharsets.US_ASCII));
+                byte[] img = gcm(Cipher.DECRYPT_MODE, oldKey, Arrays.copyOfRange(all, 4, 16), aad, all, 16, all.length - 16);
+                byte[] iv = randomBytes(12);
+                try { writeAtomic(new File(f.getPath() + ".new"), concat(concat(magic, iv), gcm(Cipher.ENCRYPT_MODE, newKey, iv, aad, img, 0, img.length))); }
+                finally { Arrays.fill(img, (byte) 0); }
+            }
+            writeLogWith(newKey, new File(mainLogFile.getPath() + ".new"), readMainLog());
+            byte[] salt = randomBytes(16);
+            header = buildHeader(salt, ARGON, wrap(newPin, salt, ARGON, newKey));
+            dataKey = newKey;
+            writeBody(plain); // the switch
+            switched = true;
+            Arrays.fill(oldKey, (byte) 0);
+        } catch (Exception e) {
+            if (!switched) { dataKey = oldKey; header = oldHeader; Arrays.fill(newKey, (byte) 0); finishRotation(); }
+            throw e;
+        } finally {
+            Arrays.fill(plain, (byte) 0);
+        }
+        finishRotation();
+    }
+
+    private static byte[] gcm(int mode, byte[] key, byte[] iv, byte[] aad, byte[] data, int off, int len) throws Exception {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
+        c.updateAAD(aad);
+        return c.doFinal(data, off, len);
+    }
+
+    private static void writeAtomic(File target, byte[] content) throws IOException {
+        File t = new File(target.getPath() + ".tmp");
+        FileOutputStream fo = new FileOutputStream(t);
+        try { fo.write(content); fo.getFD().sync(); } finally { fo.close(); }
+        if (!t.renameTo(target)) throw new IOException("rename failed");
+    }
+
+    /** Moves into place every "*.new" file that opens with the current key and deletes the rest. Needs unlock. */
+    private void finishRotation() {
+        List<File> pending = new ArrayList<>();
+        File[] imgs = imgDir.listFiles();
+        if (imgs != null) for (File f : imgs) if (f.getName().endsWith(".bin.new")) pending.add(f);
+        File logNew = new File(mainLogFile.getPath() + ".new");
+        if (logNew.exists()) pending.add(logNew);
+        for (File nf : pending) {
+            File target = new File(nf.getPath().substring(0, nf.getPath().length() - 4));
+            boolean opens = false;
+            try {
+                byte[] all = readAll(nf);
+                boolean isLog = nf.equals(logNew);
+                String id = target.getName().endsWith(".bin") ? target.getName().substring(0, target.getName().length() - 4) : "";
+                byte[] aad = isLog ? LOG_MAGIC : concat(Arrays.copyOf(all, 4), id.getBytes(StandardCharsets.US_ASCII));
+                if (all.length >= 32 && (isLog || validImageId(id))) { Arrays.fill(gcm(Cipher.DECRYPT_MODE, dataKey, Arrays.copyOfRange(all, 4, 16), aad, all, 16, all.length - 16), (byte) 0); opens = true; }
+            } catch (Exception ignored) { }
+            if (opens) { if (!nf.renameTo(target)) //noinspection ResultOfMethodCallIgnored
+                nf.delete(); }
+            else //noinspection ResultOfMethodCallIgnored
+                nf.delete();
+        }
     }
 
     // ---------------------------------------------------------------- transfer to another phone
@@ -1110,15 +1180,12 @@ public final class Vault {
 
     private void writeMainLog(JSONArray arr) throws Exception {
         if (dataKey == null) throw new IllegalStateException("locked");
-        byte[] iv = randomBytes(12);
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(dataKey, "AES"), new GCMParameterSpec(128, iv));
-        c.updateAAD(LOG_MAGIC);
-        byte[] ct = c.doFinal(arr.toString().getBytes(StandardCharsets.UTF_8));
-        File t = new File(mainLogFile.getPath() + ".tmp");
-        FileOutputStream fo = new FileOutputStream(t);
-        try { fo.write(LOG_MAGIC); fo.write(iv); fo.write(ct); fo.getFD().sync(); } finally { fo.close(); }
-        if (!t.renameTo(mainLogFile)) throw new IOException("rename failed");
+        writeLogWith(dataKey, mainLogFile, arr);
+    }
+
+    private void writeLogWith(byte[] key, File target, JSONArray arr) throws Exception {
+        byte[] iv = randomBytes(12), plain = arr.toString().getBytes(StandardCharsets.UTF_8);
+        writeAtomic(target, concat(concat(LOG_MAGIC, iv), gcm(Cipher.ENCRYPT_MODE, key, iv, LOG_MAGIC, plain, 0, plain.length)));
     }
 
     private JSONArray readLog() {
