@@ -34,6 +34,7 @@ because the folder is what gets protected. Notes live in `%LOCALAPPDATA%\LocalNo
 | Phone → PC | Phone: Settings › Transfer › save files. PC: *Restore from another device* › *Find it on a connected phone* (USB, File transfer) or choose the `.pnt`. |
 | PC → phone | Settings › Transfer to another device › *Copy to the phone* (puts the `.pnt` in Download). On the phone: *Restore from another phone*. |
 | PC → PC | Same screen › *Save the transfer files to a folder*. This writes the exe and the `.pnt` together. |
+| Backup | Settings › *Back up everything* › *Save the backup to a folder*: the exe and `LocalNote backup ….pnt`, including videos and sounds. Restore like a PC → PC transfer; the backup file is kept. |
 | Add a video or sound | In a page: *Blocks* (or type /) › *Video or sound*. MP4, MOV, M4V, M4A, MP3 or WAV, up to 100 MB. Click its frame to resize or delete it. |
 
 A copy of the exe never carries notes. Opening a copy says so.
@@ -77,6 +78,9 @@ A copy of the exe never carries notes. Opening a copy says so.
 ## Changes
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag (`windows-a.b.c` since 0.8.1) and a GitHub release.
+
+**0.12.0, 20 December 2026**
+- **Back up everything** (Settings): one encrypted file with the pages, folders, images, videos, sounds and the activity log, saved with a copy of the app to a folder you choose. It uses the heavy Argon2id (512 MiB, t=4) and an optional backup code; the file is read back and checked before it is offered, and the saved copy is compared with it. Restore it with *Restore from another device* on a PC without notes; restoring keeps the backup file. Videos and sounds travel in a new record kind that older readers skip (clips up to 128 MiB). Transfer files are now read back and checked before they are offered too. Linux 0.5.0 restores the same backups.
 
 **0.11.0, 20 December 2026**
 - Changing your PIN now also gives the notes a new data key: pictures, videos, sounds, the activity log and the notes are re-encrypted under it, so an old copy of the vault file plus the old PIN no longer opens anything current. Crash-safe: the new copies are written beside the old ones, the vault file switches over in one step, and an interrupted change is completed or undone at the next unlock. Changing the PIN can take a moment with many pictures or clips.

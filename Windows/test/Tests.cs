@@ -109,6 +109,7 @@ static class Tests
         public string M, D, L; public readonly List<string> Img = new List<string>();
         public void Meta(string j) { M = j; } public void Data(string j) { D = j; } public void Log(string j) { L = j; }
         public void Image(string id, byte[] b) { Img.Add(id + " " + b.Length + " " + Sha(b)); }
+        public readonly List<string> Clips = new List<string>(); public void Media(string id, byte[] b) { Clips.Add(id + " " + Sha(b)); }
     }
 
     static void TransferInterop()
@@ -420,6 +421,23 @@ static class Tests
         Check(Json.Bool(prep, "ok") && Json.Int(prep, "images", 0) == 1 && Json.Int(prep, "media", 0) == 2, "Vault: transfer file prepared (the picture goes, the 2 clips stay: the phone app shows pictures only)");
         string got = Java("readpnt", Path.Combine(cache, "transfer", "transfer.pnt"), pin);
         Check(got.Contains("secret ✓") && got.Contains("image " + imgId) && got.Contains("read ok"), "Windows → Android: the Android code opens this PC's transfer file with the PIN");
+
+        // Backup: everything including the clips, under the heavy KDF, read back before it's offered; restoring it keeps the file.
+        byte[] clip0 = mids.Count > 0 ? v.ReadMediaAsync(mids[0]).Result : null;
+        var bk = Call(v, h, "prepareTransfer", "{\"pin\":\"" + pin + "\",\"backup\":true}");
+        string bkFile = Path.Combine(work, "backup.pnt");
+        File.Copy(Path.Combine(cache, "transfer", "transfer.pnt"), bkFile, true);
+        Transfer.Header bh; using (var f = File.OpenRead(bkFile)) bh = Transfer.ReadHeader(f);
+        var bs = new Sink(); using (var f = File.OpenRead(bkFile)) Transfer.Read(f, pin, bs);
+        Check(Json.Bool(bk, "ok") && Json.Int(bk, "clips", 0) == 2 && bs.Img.Count == 1 && bs.Clips.Count == 2 && bs.M.Contains("\"backup\":true") && bh.MemKiB == 512 * 1024,
+            "Backup: carries the picture and both clips, under the heavy KDF (512 MiB)");
+        Check(Java("readpnt", bkFile, pin).Contains("read ok"), "Backup: the Android code still reads it, skipping the clips (unknown record kind)");
+        var bhost = new FakeHost(); var bv = new Vault(bhost, Path.Combine(work, "restored"), Path.Combine(work, "restoredcache"));
+        bv.TransferPicked(bkFile); bhost.WaitEvent("__transferPicked");
+        var br = Call(bv, bhost, "restoreTransfer", pin);
+        Check(Json.Bool(br, "ok") && Json.Bool(br, "backup") && Json.Int(br, "images", 0) == 1 && Json.Int(br, "media", 0) == 2 && !Json.Bool(br, "deleted") && File.Exists(bkFile)
+            && clip0 != null && Bytes.Equal(bv.ReadMediaAsync(mids[0]).Result ?? new byte[0], clip0), "Backup: restores the picture and clips on another PC, and the backup file is kept");
+        bv.EraseEverything(); // its TPM keys
 
         Call(v, h, "erase");
         Check(!File.Exists(vf) && !TpmKeyExists(key2) && Directory.GetFiles(Path.Combine(dir, "images")).Length == 0, "Vault: erase removes notes, pictures and the TPM key");

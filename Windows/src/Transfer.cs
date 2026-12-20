@@ -12,6 +12,7 @@ namespace LocalNote
     ///   chunk  = final(1) | length(4) | AES-256-GCM ciphertext of up to 1 MiB
     ///            iv = noncePrefix | chunkIndex(4), associated data = header | chunkIndex(4) | final(1)
     /// Decrypted payload: "PNP1" then records kind(1) | nameLength(2) | name | dataLength(8) | data, ending with kind 0.
+    /// Kind 5 (backup, Windows 0.12.0 / Linux 0.5.0): a video or sound clip, up to 128 MiB. Only backups carry them; older readers skip the kind.
     /// kdfType 2: key = Argon2id(PIN, salt). kdfType 3 (transfer code, 0.10.0 / Linux 0.3.0 / Android 1.7.0): key = Argon2id(PIN | 0x00 | code,
     /// salt), where the code is 16 random Crockford base32 characters (80 bits) shown once on the sending device. Then a copy of the file
     /// can't be guessed offline whatever the PIN; older versions reject such a file as "bad transfer header".
@@ -19,9 +20,9 @@ namespace LocalNote
     static class Transfer
     {
         static readonly byte[] MAGIC = Encoding.ASCII.GetBytes("PNT1"), PAYLOAD_MAGIC = Encoding.ASCII.GetBytes("PNP1");
-        const int KIND_END = 0, KIND_META = 1, KIND_DATA = 2, KIND_LOG = 3, KIND_IMAGE = 4;
+        const int KIND_END = 0, KIND_META = 1, KIND_DATA = 2, KIND_LOG = 3, KIND_IMAGE = 4, KIND_MEDIA = 5;
         const int CHUNK = 1 << 20;
-        const long MAX_RECORD = 64L << 20;
+        const long MAX_RECORD = 64L << 20, MAX_MEDIA_RECORD = 128L << 20;
         const int HEADER_LEN = 4 + 1 + 1 + 1 + 4 + 4 + 1 + 16 + 8;
 
         public class WrongPin : IOException { public WrongPin() : base("wrong PIN") { } }
@@ -66,7 +67,7 @@ namespace LocalNote
             finally { Bytes.Wipe(pw); }
         }
 
-        public interface ISink { void Meta(string json); void Data(string json); void Log(string json); void Image(string id, byte[] bytes); }
+        public interface ISink { void Meta(string json); void Data(string json); void Log(string json); void Image(string id, byte[] bytes); void Media(string id, byte[] bytes); }
 
         public sealed class Header
         {
@@ -80,8 +81,9 @@ namespace LocalNote
             Write(output, pin, null, kdf, meta, data, log, imageIds, images);
         }
 
-        /// <summary>code: null for a PIN-only file, else a NewCode() (the file then needs PIN and code).</summary>
-        public static void Write(Stream output, string pin, string code, Kdf kdf, string meta, string data, string log, IList<string> imageIds, Func<string, byte[]> images)
+        /// <summary>code: null for a PIN-only file, else a NewCode() (the file then needs PIN and code). mediaIds/media: clips, for backups only.</summary>
+        public static void Write(Stream output, string pin, string code, Kdf kdf, string meta, string data, string log, IList<string> imageIds, Func<string, byte[]> images,
+            IList<string> mediaIds = null, Func<string, byte[]> media = null)
         {
             if (code != null) kdf = new Kdf(KDF_ARGON2ID_CODE, kdf.Iterations, kdf.MemKiB, kdf.Lanes, kdf.PinLength);
             byte[] salt = Rand.Bytes(16), prefix = Rand.Bytes(8);
@@ -103,6 +105,7 @@ namespace LocalNote
                     byte[] img = images(id);
                     if (img != null) Record(cw, KIND_IMAGE, id, img);
                 }
+                if (mediaIds != null) foreach (var id in mediaIds) Record(cw, KIND_MEDIA, id, media(id));
                 cw.WriteByte(KIND_END);
                 cw.Finish();
             }
@@ -196,7 +199,7 @@ namespace LocalNote
                     byte[] n = ReadN(cr, (nl[0] << 8) | nl[1]);
                     var sl = ReadN(cr, 8);
                     long size = 0; for (int i = 0; i < 8; i++) size = (size << 8) | sl[i];
-                    if (size < 0 || size > MAX_RECORD) throw new IOException("bad record");
+                    if (size < 0 || size > (kind == KIND_MEDIA ? MAX_MEDIA_RECORD : MAX_RECORD)) throw new IOException("bad record");
                     byte[] data = ReadN(cr, (int)size);
                     string name = Encoding.UTF8.GetString(n);
                     switch (kind)
@@ -205,6 +208,7 @@ namespace LocalNote
                         case KIND_DATA: sink.Data(Encoding.UTF8.GetString(data)); break;
                         case KIND_LOG: sink.Log(Encoding.UTF8.GetString(data)); break;
                         case KIND_IMAGE: sink.Image(name, data); break;
+                        case KIND_MEDIA: sink.Media(name, data); break;
                         default: break; // unknown record from a newer version: skip
                     }
                 }
