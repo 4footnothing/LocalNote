@@ -24,6 +24,11 @@ The package id stays `app.privatenotes` so 1.4.0 installs over 1.3 and keeps its
 
 ## Changes
 
+- **1.5.0** Hidden from accessibility services, autofill, the assistant and content capture; taps ignored while another app
+  draws over it. Copied text marked sensitive (out of keyboard clipboard history) and cleared after a minute or when the app is
+  left. The activity log is now encrypted with the notes' key (needs the PIN) and goes with "Erase all notes"; events while locked
+  wait in a small pending file. No silent fallback to PIN-only if the Keystore fails. The grace period for pickers and USB
+  settings is 60 s instead of 3 min. Weak new PINs refused, "Suggest a random PIN". Reminder to delete a saved transfer file.
 - **1.4.0** Renamed to LocalNote (name on the phone, screens, the install file sent to another phone). Builds on Windows with `build.ps1`.
   Kept on purpose for compatibility: the `Private Notes transfer ….pnt` file name, which other devices look for, and the
   Word export's author field.

@@ -321,7 +321,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
   </div>
   <div>
     <div class="keypad" id="keypad"></div>
-    <div class="lock-foot"><button class="linkbtn" id="forgot" hidden>Forgot PIN?</button><button class="linkbtn" id="restoreBtn" hidden>Restore from another phone</button></div>
+    <div class="lock-foot"><button class="linkbtn" id="forgot" hidden>Forgot PIN?</button><button class="linkbtn" id="restoreBtn" hidden>Restore from another phone</button><button class="linkbtn" id="randomPin" hidden>Suggest a random PIN</button></div>
   </div>
 </section>
 
@@ -709,9 +709,24 @@ const Pad = {
   },
   clearLockout() { clearInterval(this.timer); this.disabled = false; $('#lock').classList.remove('disabled'); }
 };
+/* New PINs that guessers try first: 3 or fewer different digits, a repeated block of up to 5, an even step (same rule as Vault.weakPin). */
+function weakPin(p) {
+  if (new Set(p).size <= 3) return true;
+  for (let k = 1; k <= 5; k++) { let rep = true; for (let i = k; i < p.length && rep; i++) rep = p[i] === p[i - k]; if (rep) return true; }
+  const st = (p.charCodeAt(1) - p.charCodeAt(0) + 10) % 10;
+  for (let i = 2; i < p.length; i++) if ((p.charCodeAt(i) - p.charCodeAt(i - 1) + 10) % 10 !== st) return false;
+  return true;
+}
+const WEAK_PIN = 'That PIN is easy to guess (a repeat, a sequence or few different digits). Choose another.';
+function suggestPin() {
+  let p; const r = new Uint32Array(1);
+  do { p = ''; while (p.length < S.newPinLength) { crypto.getRandomValues(r); if (r[0] < 4294967290) p += r[0] % 10; } } while (weakPin(p)); // 4294967290 = 10 * 429496729: no modulo bias
+  dialog({ title: 'A random PIN', message: 'Your new PIN could be:\n\n' + p.slice(0, 3) + ' ' + p.slice(3, 6) + ' ' + p.slice(6) + '\n\nLearn it, or write it down and keep it safe, before you enter it. LocalNote can\u2019t show it again or recover it.', confirm: 'OK', cancel: null });
+}
 function lockFoot(kind) {
   $('#forgot').hidden = kind !== 'forgot';
   $('#restoreBtn').hidden = kind !== 'restore';
+  $('#randomPin').hidden = kind !== 'restore' && kind !== 'new'; // on the screens that ask for a new PIN
 }
 
 function authError(r) {
@@ -721,6 +736,7 @@ function authError(r) {
     return { error: 'Incorrect PIN.' };
   }
   if (r.error === 'locked_out') { setTimeout(() => Pad.lockout(r.wait), 0); return { error: 'Too many attempts.' }; }
+  if (r.error === 'weak_pin') return { error: WEAK_PIN };
   if (r.error === 'keystore') return { error: "This phone's secure keystore couldn't open your notes." };
   if (r.error === 'locked') { setTimeout(() => startUnlock(0), 0); return { error: 'Locked.' }; }
   if (r.error === 'bad_pin') return { error: 'That PIN has the wrong number of digits.' };
@@ -736,6 +752,7 @@ function startSetup() {
     title: 'Create a PIN',
     sub: "Choose " + S.newPinLength + " digits. You'll need them every time you open LocalNote.",
     onEnter: first => {
+      if (weakPin(first)) return { error: WEAK_PIN };
       Pad.set({
         title: 'Confirm your PIN', sub: 'Enter the same ' + S.newPinLength + ' digits again.', onCancel: startSetup,
         onEnter: async second => {
@@ -743,7 +760,7 @@ function startSetup() {
           Pad.msg('Setting up your notes…', false, true);
           const data = initialData();
           const r = await api('setup', { pin: second, data: JSON.stringify(data) });
-          if (!r.ok) return { error: "Couldn't create your notes. Try again." };
+          if (!r.ok) return r.error === 'keystore' || r.error === 'weak_pin' ? authError(r) : { error: "Couldn't create your notes. Try again." };
           S.pinLength = S.newPinLength;
           openVault(data);
         }
@@ -779,10 +796,12 @@ async function unlockWith(pin) {
 function startUpgrade(data) {
   S.upgrading = true;
   lockFoot('');
-  const ask = () => Pad.set({
+  const ask = () => { lockFoot('new'); Pad.set({
     title: 'Security upgrade',
     sub: 'LocalNote now uses ' + S.newPinLength + '-digit PINs and stronger protection (Argon2id). Choose your new ' + S.newPinLength + '-digit PIN.',
     onEnter: first => {
+      if (weakPin(first)) return { error: WEAK_PIN };
+      lockFoot('');
       Pad.set({
         title: 'Confirm new PIN', sub: 'Enter the same ' + S.newPinLength + ' digits again.', onCancel: ask,
         onEnter: async second => {
@@ -797,7 +816,7 @@ function startUpgrade(data) {
         }
       });
     }
-  });
+  }); };
   ask();
 }
 
@@ -807,9 +826,12 @@ function startChangePin() {
   lockFoot('');
   const cancel = () => { Pad.clearLockout(); showScreen('settings', true); renderSettings(); };
   const askNew = () => {
+    lockFoot('new');
     Pad.set({
       title: 'New PIN', sub: 'Choose ' + S.newPinLength + ' new digits.', onCancel: cancel,
       onEnter: nw => {
+        if (weakPin(nw)) return { error: WEAK_PIN };
+        lockFoot('');
         Pad.set({
           title: 'Confirm new PIN', sub: 'Enter the new PIN again.', onCancel: cancel,
           onEnter: async conf => {
@@ -2458,6 +2480,7 @@ function renderTransfer() {
         li('Open LocalNote and tap ', b('Restore from another phone'), '.'),
         li('Choose ', b('Private Notes transfer….pnt'), ' and enter your PIN.')),
       h('div', { class: 'box info', text: 'Your notes are still on this phone. If you no longer need them here, use Erase all notes in Settings once the other phone is set up.' }),
+      ...(usb ? [] : [h('div', { class: 'box info', text: 'Once the other phone is set up, delete the saved transfer file wherever you put it (a computer, a stick, a card): anyone who gets a copy can try to guess your PIN.' })]),
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: endTransfer }, 'Done')));
   }
 }
@@ -2487,6 +2510,15 @@ function boot() {
   applyTheme();
   Pad.build();
   ED.init();
+  // Copied text goes through the app: marked sensitive (kept out of keyboard clipboard history and previews) and cleared after a minute or when the app is left.
+  if (window.VaultBridge && VaultBridge.copyText) for (const type of ['copy', 'cut']) document.addEventListener(type, e => {
+    const el = document.activeElement;
+    const text = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? el.value.slice(el.selectionStart, el.selectionEnd) : getSelection().toString();
+    if (!text) return;
+    e.preventDefault();
+    VaultBridge.copyText(text);
+    if (type === 'cut') document.execCommand('delete');
+  });
   buildToolbar();
 
   $('#wsIcon').append(icon('lock'));
@@ -2526,6 +2558,7 @@ function boot() {
   $('#transferRow').onclick = startTransfer;
   $('#xferBack').onclick = endTransfer;
   $('#restoreBtn').onclick = chooseTransferFile;
+  $('#randomPin').onclick = suggestPin;
   $('#fab').onclick = newNote;
   $('#backBtn').onclick = goHome;
   $('#starBtn').onclick = () => S.current && toggleFav(S.current);

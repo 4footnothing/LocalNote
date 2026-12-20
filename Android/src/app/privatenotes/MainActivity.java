@@ -3,6 +3,9 @@ package app.privatenotes;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
+import android.os.PersistableBundle;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.net.Uri;
@@ -44,7 +47,8 @@ public final class MainActivity extends Activity {
     private static final int REQ_SAVE = 43;
     private static final int REQ_TREE = 44;
     private static final int REQ_TRANSFER = 45;
-    private static final long PICKER_GRACE_MS = 3 * 60_000L;
+    private static final long PICKER_GRACE_MS = 60_000L; // was 3 minutes: long enough for a picker or USB settings, not to leave it open
+    private static final long CLIPBOARD_CLEAR_MS = 60_000L;
 
     private final Runnable safetyLock = () -> { if (vault != null) vault.lockAsync(); };
     // While the system file picker is open the app stays unlocked, but only for a few minutes.
@@ -81,6 +85,16 @@ public final class MainActivity extends Activity {
         s.setBlockNetworkLoads(true);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setMediaPlaybackRequiresUserGesture(true);
+
+        // Accessibility services, autofill and the assistant can read whatever a view exposes, and FLAG_SECURE doesn't stop
+        // them: the notes view exposes nothing (as on the desktop, where the page is hidden from UI Automation; screen readers
+        // are deliberately unsupported). Taps are ignored while another app draws over this one (tapjacking of the PIN pad).
+        web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        if (Build.VERSION.SDK_INT >= 30) web.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        if (Build.VERSION.SDK_INT >= 34) web.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES);
+        web.setFilterTouchesWhenObscured(true);
+        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).addPrimaryClipChangedListener(clipWatch);
 
         web.setWebViewClient(new LockedDownClient());
         web.addJavascriptInterface(vault, "VaultBridge");
@@ -362,9 +376,48 @@ public final class MainActivity extends Activity {
         paused = true;
     }
 
+    // ---------------------------------------------------------------- clipboard
+
+    private String copied;      // text we put on the clipboard and haven't cleared yet
+    private int ownChanges = 0; // clipboard changes we made ourselves and haven't seen reported yet
+    private final Runnable clipTimeout = this::clearCopied;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipWatch = () -> { if (ownChanges > 0) ownChanges--; else copied = null; }; // someone else copied since
+
+    /**
+     * Copied note text goes on the clipboard marked sensitive (ClipDescription.EXTRA_IS_SENSITIVE: Gboard, Samsung Keyboard
+     * and Android 13+ keep it out of clipboard history and hide it in the preview), and is cleared after a minute or when the
+     * app is left, unless something else has been copied since. Called from the page through the bridge.
+     */
+    void copyText(String text) {
+        runOnUiThread(() -> {
+            if (text == null || text.isEmpty()) return;
+            ClipData clip = ClipData.newPlainText("", text);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(Build.VERSION.SDK_INT >= 33 ? ClipDescription.EXTRA_IS_SENSITIVE : "android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            ownChanges++;
+            ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);
+            copied = text;
+            ui.removeCallbacks(clipTimeout);
+            ui.postDelayed(clipTimeout, CLIPBOARD_CLEAR_MS);
+        });
+    }
+
+    private void clearCopied() {
+        ui.removeCallbacks(clipTimeout);
+        if (copied == null) return;
+        copied = null;
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        ownChanges++;
+        try {
+            if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip(); else cm.setPrimaryClip(ClipData.newPlainText("", ""));
+        } catch (Exception e) { ownChanges--; }
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
+        clearCopied(); // also while our own picker is up: nothing copied should wait on the clipboard while the app isn't in front
         if (picking || transferMode) { // our own picker / USB settings: don't lock yet, but don't wait forever either
             ui.removeCallbacks(pickerTimeout);
             ui.postDelayed(pickerTimeout, PICKER_GRACE_MS);
@@ -396,6 +449,8 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         ui.removeCallbacks(safetyLock);
         ui.removeCallbacks(pickerTimeout);
+        clearCopied();
+        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).removePrimaryClipChangedListener(clipWatch);
         if (vault != null) vault.lockAsync();
         if (web != null) {
             web.removeJavascriptInterface("VaultBridge");

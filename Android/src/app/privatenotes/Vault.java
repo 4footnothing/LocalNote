@@ -61,8 +61,9 @@ import javax.crypto.spec.SecretKeySpec;
  *   "PNV1" | version(1) | keystoreMode(1) | iterations(4) | salt(16) | wrapLen(2) | wrappedKey | iv(12) | body
  *
  * - A random 256-bit data key encrypts the notes (AES-256-GCM, header used as associated data).
- * - The data key is encrypted with a key derived from the PIN (PBKDF2-HMAC-SHA256),
- *   and that result is encrypted again by a non-exportable key in this phone's Android Keystore.
+ * - The data key is encrypted with a key derived from the PIN (Argon2id t=3, 64 MiB, 4 lanes; vaults from before 1.3
+ *   used PBKDF2-HMAC-SHA256 and a 6-digit PIN and are upgraded at unlock), and that result is encrypted again by a
+ *   non-exportable key in this phone's Android Keystore. (The v2 header with the KDF settings is described at buildHeader.)
  * So the file is useless off this phone, and on this phone it still needs the PIN.
  */
 public final class Vault {
@@ -86,7 +87,8 @@ public final class Vault {
     private final File file;
     private final File tmp;
     private final File imgDir;
-    private final File logFile;
+    private final File logFile;      // pending: events logged while locked, under a keystore key that needs no PIN
+    private final File mainLogFile;  // the real log, encrypted with the data key (needs the PIN)
     private final File transferDir;
     private File transferFile;      // encrypted transfer package being sent from this phone
     private Uri restoreUri;          // transfer package picked on a new phone
@@ -126,6 +128,7 @@ public final class Vault {
         this.tmp = new File(activity.getFilesDir(), "vault.tmp");
         this.imgDir = new File(activity.getFilesDir(), "images");
         this.logFile = new File(activity.getFilesDir(), "log.bin");
+        this.mainLogFile = new File(activity.getFilesDir(), "logmain.bin");
         this.transferDir = new File(activity.getCacheDir(), "transfer");
         deleteTransferFiles();
     }
@@ -138,6 +141,8 @@ public final class Vault {
             String result;
             try {
                 result = dispatch(method, arg == null ? "" : arg).toString();
+            } catch (java.security.GeneralSecurityException | IllegalStateException t) {
+                result = "{\"ok\":false,\"error\":\"keystore\"}"; // the Android Keystore refused (see wrap)
             } catch (Throwable t) {
                 result = "{\"ok\":false,\"error\":\"internal\"}";
             }
@@ -147,6 +152,10 @@ public final class Vault {
 
     @JavascriptInterface
     public String getTheme() { return themePref(); }
+
+    /** Text copied or cut in the page: put on the clipboard marked sensitive, and cleared after a minute or on lock. */
+    @JavascriptInterface
+    public void copyText(String text) { activity.copyText(text); }
 
     @JavascriptInterface
     public void setTheme(String t) {
@@ -257,6 +266,7 @@ public final class Vault {
                 JSONObject a = new JSONObject(arg);
                 String pin = a.getString("pin");
                 if (!validNewPin(pin)) return err("bad_pin");
+                if (weakPin(pin)) return err("weak_pin");
                 if (file.exists()) return err("exists");
                 create(pin, a.getString("data").getBytes(StandardCharsets.UTF_8), null, "PIN created");
                 return ok();
@@ -352,10 +362,12 @@ public final class Vault {
             }
             case "getLog":
                 if (dataKey == null) return err("locked");
-                return ok().put("log", readLog().toString());
+                return ok().put("log", allLog().toString());
             case "clearLog":
                 if (dataKey == null) return err("locked");
-                writeLog(new JSONArray());
+                writeMainLog(new JSONArray());
+                //noinspection ResultOfMethodCallIgnored
+                logFile.delete();
                 log("Activity log cleared");
                 return ok();
             case "logEvent": {
@@ -448,6 +460,7 @@ public final class Vault {
     private JSONObject changePin(String oldPin, String newPin) throws Exception {
         if (dataKey == null) return err("locked");
         if (!validPin(oldPin) || !validNewPin(newPin)) return err("bad_pin");
+        if (weakPin(newPin)) return err("weak_pin");
         JSONObject v = verify(oldPin);
         if (!v.optBoolean("ok")) return v;
         rewrap(newPin);
@@ -464,6 +477,7 @@ public final class Vault {
     private JSONObject upgradePin(String newPin) throws Exception {
         if (dataKey == null) return err("locked");
         if (!validNewPin(newPin)) return err("bad_pin");
+        if (weakPin(newPin)) return err("weak_pin");
         Parsed p = parse(readAll(file));
         if (!p.kdf.legacy()) return err("not_needed");
         rewrap(newPin);
@@ -513,7 +527,7 @@ public final class Vault {
         File out = new File(transferDir, "transfer.pnt");
         BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(out), 1 << 16);
         try {
-            Transfer.write(os, pin, ARGON, random, meta.toString(), new String(plain, StandardCharsets.UTF_8), readLog().toString(), ids, this::readImage);
+            Transfer.write(os, pin, ARGON, random, meta.toString(), new String(plain, StandardCharsets.UTF_8), allLog().toString(), ids, this::readImage);
         } finally {
             os.close();
             Arrays.fill(plain, (byte) 0);
@@ -645,7 +659,7 @@ public final class Vault {
         } catch (Exception ignored) { }
         try {
             JSONArray old = sink.log == null ? new JSONArray() : new JSONArray(sink.log);
-            writeLog(old);
+            writeMainLog(old); // create() above left the vault unlocked
         } catch (Exception ignored) { }
         log("Restored from a transfer (from " + from + ")");
         return ok().put("data", sink.data).put("from", from).put("images", sink.stored.size());
@@ -663,6 +677,8 @@ public final class Vault {
         file.delete();
         //noinspection ResultOfMethodCallIgnored
         tmp.delete();
+        //noinspection ResultOfMethodCallIgnored
+        mainLogFile.delete(); // the history (also unreadable now that the data key is gone); "All notes erased" stays in the pending log
         try { deleteKeystoreKey(); } catch (Exception ignored) { }
         resetFailures();
     }
@@ -707,13 +723,10 @@ public final class Vault {
         Arrays.fill(pinKey, (byte) 0);
         byte[] inner = concat(iv, ct);
         Wrapped w = new Wrapped();
-        try {
-            w.blob = keystoreEncrypt(inner);
-            w.mode = 1;
-        } catch (Exception e) {
-            w.blob = inner; // device without a working keystore: PIN layer only
-            w.mode = 0;
-        }
+        // Never fall back to the PIN layer alone without saying so (it used to, silently): a keystore hiccup must not quietly
+        // weaken the vault. The page reports "keystore" and nothing is written.
+        w.blob = keystoreEncrypt(inner);
+        w.mode = 1;
         return w;
     }
 
@@ -966,15 +979,64 @@ public final class Vault {
         }
     }
 
-    /** Appends to the access log. The log is encrypted with its own key in this phone's keystore. */
+    /**
+     * Appends to the activity log. The main log is encrypted with the data key, so reading it needs the PIN, and it's only
+     * shown while unlocked. Events logged while locked (a wrong PIN) can't use that key, so they go to a small pending file
+     * under a keystore key that needs no PIN, and are folded into the main log at the next unlock. (Before 1.5.0 the whole
+     * log was that keystore file and outlived "Erase all notes"; an old log.bin reads as pending and moves over on unlock.)
+     */
     private void log(String event) {
         try {
-            JSONArray old = readLog();
-            JSONArray arr = new JSONArray();
-            for (int k = Math.max(0, old.length() - (MAX_LOG - 1)); k < old.length(); k++) arr.put(old.get(k));
-            arr.put(new JSONObject().put("t", System.currentTimeMillis()).put("e", event).put("d", device()));
-            writeLog(arr);
+            JSONObject entry = new JSONObject().put("t", System.currentTimeMillis()).put("e", event).put("d", device());
+            if (dataKey == null) { JSONArray p = readLog(); p.put(entry); writeLog(last(p)); return; }
+            JSONArray arr = readMainLog(), pending = readLog();
+            for (int k = 0; k < pending.length(); k++) arr.put(pending.get(k));
+            arr.put(entry);
+            writeMainLog(last(arr));
+            //noinspection ResultOfMethodCallIgnored
+            logFile.delete();
         } catch (Throwable ignored) { }
+    }
+
+    private static JSONArray last(JSONArray a) throws Exception {
+        JSONArray r = new JSONArray();
+        for (int k = Math.max(0, a.length() - MAX_LOG); k < a.length(); k++) r.put(a.get(k));
+        return r;
+    }
+
+    /** The whole log, for display or transfer: the PIN-encrypted history plus anything still pending. Needs unlock. */
+    private JSONArray allLog() throws Exception {
+        JSONArray a = readMainLog(), p = readLog();
+        for (int k = 0; k < p.length(); k++) a.put(p.get(k));
+        return a;
+    }
+
+    /** logmain.bin = "PNL1" | iv(12) | AES-256-GCM(data key, "PNL1" as associated data), the same as on Windows. */
+    private JSONArray readMainLog() {
+        try {
+            if (dataKey == null || !mainLogFile.exists()) return new JSONArray();
+            byte[] all = readAll(mainLogFile);
+            if (all.length < 33 || !Arrays.equals(Arrays.copyOf(all, 4), LOG_MAGIC)) return new JSONArray();
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(dataKey, "AES"), new GCMParameterSpec(128, all, 4, 12));
+            c.updateAAD(LOG_MAGIC);
+            return new JSONArray(new String(c.doFinal(all, 16, all.length - 16), StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            return new JSONArray(); // a log left under an older data key: start a new one
+        }
+    }
+
+    private void writeMainLog(JSONArray arr) throws Exception {
+        if (dataKey == null) throw new IllegalStateException("locked");
+        byte[] iv = randomBytes(12);
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(dataKey, "AES"), new GCMParameterSpec(128, iv));
+        c.updateAAD(LOG_MAGIC);
+        byte[] ct = c.doFinal(arr.toString().getBytes(StandardCharsets.UTF_8));
+        File t = new File(mainLogFile.getPath() + ".tmp");
+        FileOutputStream fo = new FileOutputStream(t);
+        try { fo.write(LOG_MAGIC); fo.write(iv); fo.write(ct); fo.getFD().sync(); } finally { fo.close(); }
+        if (!t.renameTo(mainLogFile)) throw new IOException("rename failed");
     }
 
     private JSONArray readLog() {
@@ -1090,6 +1152,18 @@ public final class Vault {
     /** Any PIN an existing vault might use (6 digits for pre-1.3 vaults, 10 now). */
     private static boolean validPin(String pin) {
         return pin != null && pin.matches("\\d{4,16}");
+    }
+
+    /**
+     * Easy-to-guess new PINs: 3 or fewer different digits, a block of up to 5 digits repeated (1212121212, 1234512345), or the
+     * same step all along (0123456789, 9876543210). Same rule as the desktop apps. Only new PINs are checked.
+     */
+    static boolean weakPin(String pin) {
+        if (pin.chars().distinct().count() <= 3) return true;
+        for (int p = 1; p <= 5; p++) { boolean rep = true; for (int i = p; i < pin.length() && rep; i++) rep = pin.charAt(i) == pin.charAt(i - p); if (rep) return true; }
+        int step = (pin.charAt(1) - pin.charAt(0) + 10) % 10;
+        for (int i = 2; i < pin.length(); i++) if ((pin.charAt(i) - pin.charAt(i - 1) + 10) % 10 != step) return false;
+        return true;
     }
 
     /** New PINs must be exactly 10 digits. */
