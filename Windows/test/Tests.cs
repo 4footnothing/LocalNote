@@ -73,7 +73,23 @@ static class Tests
         Check(GetProcessMitigationPolicy(me, 10, out img, 4) && (img & 7) == 7, "Hardening: no DLLs from network shares or low-integrity files, System32 first");
         Check(GetProcessMitigationPolicy(me, 9, out font, 4) && (font & 1) == 1, "Hardening: only system fonts load");
         Check(GetProcessMitigationPolicy(me, 3, out hnd, 4) && (hnd & 3) == 3, "Hardening: strict handle checks on");
+
+        // F40: a thread is opened by id with suspend + get/set registers (what thread hijacking needs) until it's shielded.
+        var started = new ManualResetEvent(false); var stop = new ManualResetEvent(false); int tid = 0;
+        var t = new Thread(() => { tid = GetCurrentThreadId(); started.Set(); stop.WaitOne(); }); t.Start(); started.WaitOne();
+        IntPtr before = OpenThread(0x1A, false, tid);
+        Check(before != IntPtr.Zero, "Thread shield control: an unshielded thread opens with suspend and register rights");
+        if (before != IntPtr.Zero) CloseHandle(before);
+        Check(AppGuard.ShieldThread(tid), "Thread shield: applied");
+        IntPtr after = OpenThread(0x1A, false, tid), wait = OpenThread(0x100000 | 0x800, false, tid);
+        Check(after == IntPtr.Zero && wait != IntPtr.Zero, "Thread shield: now refused (even to this process by id); waiting on it still works");
+        if (after != IntPtr.Zero) CloseHandle(after);
+        if (wait != IntPtr.Zero) CloseHandle(wait);
+        stop.Set(); t.Join();
     }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int tid);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
     static void Argon()
     {

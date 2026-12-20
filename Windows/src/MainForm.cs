@@ -282,7 +282,7 @@ namespace LocalNote
                     {
                         string method = Json.Str(m, "method");
                         if ((method == "export" || method == "printPdf") && !PhysicalRecently()) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"internal\"}"); return; }
-                        if ((method == "unlock" || method == "setup" || method == "verify" || method == "changePin" || method == "prepareTransfer" || method == "setDuress") && Watchdog.Intruder != null) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"intruder\"}"); return; }
+                        if ((method == "unlock" || method == "setup" || method == "verify" || method == "changePin" || method == "prepareTransfer" || method == "setDuress" || method == "approveFileOp" || method == "moveApp" || method == "deleteApp") && Watchdog.Intruder != null) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"intruder\"}"); return; }
                     }
                     if (launch == AppGuard.Launch.Copy) { Notify("__resolve", Json.Str(m, "id"), "{\"ok\":false,\"error\":\"copy\"}"); return; }
                     vault.Call(Json.Str(m, "id"), Json.Str(m, "method"), Json.Str(m, "arg", ""));
@@ -490,9 +490,9 @@ namespace LocalNote
         {
             base.OnShown(e);
             if (Alert != null) { string a = Alert; Alert = null; BeginInvoke((Action)(() => Warn(a))); }
-            // Started once the window exists, so its warning can show. Not for the Explorer add-in's PIN check: Explorer started
-            // that one and holds its handle while it waits for the answer.
-            if (approve == null) { Watchdog.Found += n => Ui(() => OnIntruder(n)); Watchdog.Start(); }
+            // Started once the window exists, so its warning can show. Also for the Explorer add-in's PIN check, which since 0.9.0
+            // runs in a fresh copy that nobody holds a handle to (Program.ApproveInFreshCopy).
+            Watchdog.Found += n => Ui(() => OnIntruder(n)); Watchdog.Start();
         }
 
         void Relaunch()

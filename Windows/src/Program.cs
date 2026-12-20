@@ -36,6 +36,7 @@ namespace LocalNote
         {
             AppGuard.HardenProcess(); // first, before anything loads a DLL (best effort: Windows 10+ always supports it)
             AppGuard.ShieldOwnProcess(); // and before any secret exists: no program running as you can read this process's memory
+            Watchdog.ShieldOwnThreads(); // nor suspend or redirect one of its threads (F40); new threads are shielded by the watchdog as they appear
             // WebView2 takes settings from environment variables that any program running as you can set (HKCU\Environment):
             // extra browser arguments such as --remote-debugging-port (verified: it opened the unlocked page to DevTools),
             // another browser folder or profile. None of them is for us, so drop them all before WebView2 starts.
@@ -57,11 +58,11 @@ namespace LocalNote
         [MethodImpl(MethodImplOptions.NoInlining)]
         static int Run(string[] args)
         {
-            string[] approve = null, relaunch = null; string intruder = null; bool fresh = false;
+            string[] approve = null, relaunch = null; string intruder = null; bool fresh = false, approveRun = false;
             var files = new List<string>();
             for (int i = 0; i < args.Length; i++)
             {
-                if (args[i] == "--approve" && i + 3 < args.Length) { approve = new[] { args[i + 1], args[i + 2], args[i + 3] }; i += 3; }
+                if ((args[i] == "--approve" || args[i] == "--approve-run") && i + 3 < args.Length) { approveRun = args[i] == "--approve-run"; approve = new[] { args[i + 1], args[i + 2], args[i + 3] }; i += 3; }
                 else if (args[i] == "--relaunch" && i + 4 < args.Length)
                 {
                     // The previous window locked and handed over (see MainForm.Relaunch): wait until it has gone, so its memory is freed and its single-instance mutex released.
@@ -85,6 +86,21 @@ namespace LocalNote
             if (approve == null && relaunch == null && !fresh && Watchdog.CheckSelf() != null)
             {
                 try { Process.Start(new ProcessStartInfo(AppGuard.ExePath, "--fresh " + Process.GetCurrentProcess().Id + " " + string.Join(" ", files.Select(f => "\"" + f + "\""))) { UseShellExecute = false }); return 0; } catch { }
+            }
+
+            // Whoever starts --approve holds a full handle to it (Explorer's add-in, or any program pretending to be it), so this
+            // process never asks for the PIN itself: a fresh copy does, which nobody else holds a handle to (this one closes its
+            // own at once), and its answer is passed back.
+            if (approve != null && !approveRun) return ApproveInFreshCopy(approve);
+            if (approveRun)
+            {
+                string holder = null; // our parent closes its handle within moments; anyone else still holding one gets no PIN prompt
+                for (int t = 0; t < 30 && (holder = Watchdog.CheckSelf()) != null; t++) Thread.Sleep(100);
+                if (holder != null)
+                {
+                    MessageBox.Show(holder + " has access to LocalNote's memory, so LocalNote won't ask for your PIN. If you don't know this program, it may be malware: scan the PC.", "LocalNote - another program is watching", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return 1;
+                }
             }
 
             if (!PrepareWebView()) return 2;
@@ -117,6 +133,26 @@ namespace LocalNote
                 mutex.ReleaseMutex();
                 return 0;
             }
+        }
+
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+        [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out int code);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+        static int ApproveInFreshCopy(string[] a)
+        {
+            Func<string, string> q = s => "\"" + (s.EndsWith("\\") ? s + "\\" : s) + "\"";
+            IntPtr h;
+            try
+            {
+                using (var p = Process.Start(new ProcessStartInfo(AppGuard.ExePath, "--approve-run " + q(a[0]) + " " + q(a[1]) + " " + q(a[2])) { UseShellExecute = false }))
+                    h = OpenProcess(0x100000 | 0x1000 /* SYNCHRONIZE | QUERY_LIMITED: wait and read the exit code, nothing more */, false, p.Id);
+            } // disposing p closes the full handle CreateProcess gave us
+            catch { return 1; }
+            if (h == IntPtr.Zero) return 1;
+            try { WaitForSingleObject(h, 0xFFFFFFFF); int code; return GetExitCodeProcess(h, out code) ? code : 1; }
+            finally { CloseHandle(h); }
         }
 
         /// <summary>Puts the right WebView2Loader.dll next to the data (it can't be loaded from inside the exe).</summary>

@@ -301,21 +301,56 @@ namespace LocalNote
         public static bool ShieldProcess(IntPtr process)
         {
             // 0x101001 = SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE (Task Manager can still end it)
-            string sddl = "D:P(A;;0x101001;;;" + WindowsIdentity.GetCurrent().User.Value + ")(A;;0x101001;;;SY)(A;;0x101000;;;OW)";
+            return SetDacl(process, "(A;;0x101001;;;" + WindowsIdentity.GetCurrent().User.Value + ")(A;;0x101001;;;SY)(A;;0x101000;;;OW)");
+        }
+
+        static bool SetDacl(IntPtr h, string aces)
+        {
             IntPtr sd, dacl; bool present, defaulted;
-            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1, out sd, IntPtr.Zero)) return false;
-            try { return GetSecurityDescriptorDacl(sd, out present, out dacl, out defaulted) && SetSecurityInfo(process, 6 /* SE_KERNEL_OBJECT */, 4 | unchecked((int)0x80000000) /* DACL, PROTECTED */, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero) == 0; }
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor("D:P" + aces, 1, out sd, IntPtr.Zero)) return false;
+            try { return GetSecurityDescriptorDacl(sd, out present, out dacl, out defaulted) && SetSecurityInfo(h, 6 /* SE_KERNEL_OBJECT */, 4 | unchecked((int)0x80000000) /* DACL, PROTECTED */, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero) == 0; }
             finally { LocalFree(sd); }
         }
 
         public static bool ShieldOwnProcess() { return ShieldProcess(GetCurrentProcess()); }
 
+        /// <summary>
+        /// Query handles to the shielded WebView2 processes, kept so the watchdog can still list their threads once the shield
+        /// shuts everyone out (NtGetNextThread needs PROCESS_QUERY_INFORMATION, which the shield doesn't grant).
+        /// </summary>
+        public static readonly System.Collections.Concurrent.ConcurrentDictionary<int, IntPtr> Kept = new System.Collections.Concurrent.ConcurrentDictionary<int, IntPtr>();
+
         /// <summary>Shields another process of ours (a WebView2 process). Once done, even this app can't open it again for more.</summary>
         public static bool ShieldProcess(int pid)
         {
-            IntPtr h = OpenProcess(0x40000 | 0x20000 /* WRITE_DAC | READ_CONTROL */, false, pid);
+            IntPtr h = OpenProcess(0x40000 | 0x20000 | 0x400 | 0x100000 /* WRITE_DAC | READ_CONTROL | QUERY_INFORMATION | SYNCHRONIZE */, false, pid);
             if (h == IntPtr.Zero) return false; // already shielded, or gone
-            try { return ShieldProcess(h); } finally { CloseHandle(h); }
+            try
+            {
+                if (!ShieldProcess(h)) return false;
+                IntPtr q; // keep query + wait only: no write-DAC handle lying around
+                if (DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), out q, 0x400 | 0x100000, false, 0) && !Kept.TryAdd(pid, q)) CloseHandle(q);
+                return true;
+            }
+            finally { CloseHandle(h); }
+        }
+
+        [DllImport("kernel32.dll")] static extern bool DuplicateHandle(IntPtr srcProc, IntPtr src, IntPtr dstProc, out IntPtr dst, int access, bool inherit, int options);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenThread(int access, bool inherit, int tid);
+
+        /// <summary>
+        /// The process shield doesn't cover threads: each thread has its own permissions, and by default any program running as
+        /// you could suspend one, read or set its registers and so run code in the app without ever opening the process (F40,
+        /// measured: every thread of the app and of WebView2 opened). This gives a thread the same treatment: you may wait for
+        /// it, read basic facts (0x40, 0x800) and set its priority (0x400); SYSTEM keeps full access (Windows' audio scheduler
+        /// adjusts media threads). The app's own code keeps the handles it already has.
+        /// </summary>
+        public static bool ShieldThread(int tid)
+        {
+            IntPtr h = OpenThread(0x40000 | 0x20000 /* WRITE_DAC | READ_CONTROL */, false, tid);
+            if (h == IntPtr.Zero) return false; // already shielded, or gone
+            try { return SetDacl(h, "(A;;0x100C40;;;" + WindowsIdentity.GetCurrent().User.Value + ")(A;;GA;;;SY)(A;;0x100C40;;;OW)"); }
+            finally { CloseHandle(h); }
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
