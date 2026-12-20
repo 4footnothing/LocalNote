@@ -187,4 +187,40 @@ namespace LocalNote
             catch { return "!copy_failed"; }
         }
     }
+
+    /// <summary>What a LocalNote process may start with (Program restarts itself to get exactly this).</summary>
+    static class StartEnv
+    {
+        /// <summary>
+        /// Environment variables are a way in: any program running as you can set them (~/.profile, a .desktop file), and dozens
+        /// make a process load code or send data elsewhere (LD_PRELOAD, GTK/GIO/GStreamer modules, GTK_IM_MODULE_FILE, an IBus
+        /// address that receives every keystroke, GL/VA/Vulkan driver paths, GCONV_PATH, WebKit's remote inspector, .NET startup
+        /// hooks). A list of bad names always misses some (0.1.0's did), so only these pass, plus the fixed values below.
+        /// </summary>
+        public static readonly string[] Allowed = { "HOME", "USER", "LOGNAME", "PATH", "SHELL", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+            "LANG", "LANGUAGE", "TZ", "GDK_SCALE", "GDK_DPI_SCALE", "XCURSOR_THEME", "XCURSOR_SIZE" };
+
+        public static bool IsAllowed(string k) { return Allowed.Contains(k) || k.StartsWith("XDG_", StringComparison.Ordinal) || k.StartsWith("LC_", StringComparison.Ordinal); }
+
+        /// <summary>Set on every start (the clean copy checks they're exactly this).</summary>
+        public static Dictionary<string, string> Fixed()
+        {
+            // GStreamer (WebKit's media) also loads plugins from ~/.local/share/gstreamer-1.0/plugins unless the system path is set.
+            string gst = string.Join(":", new[] { "/usr/lib/x86_64-linux-gnu/gstreamer-1.0", "/usr/lib64/gstreamer-1.0", "/usr/lib/gstreamer-1.0" }.Where(Directory.Exists));
+            return new Dictionary<string, string>
+            {
+                { "DOTNET_EnableDiagnostics", "0" },             // no diagnostics socket (memory dumps, tracing) for other programs to connect to
+                { "NO_AT_BRIDGE", "1" },                         // no accessibility bridge: other programs can't read the window's text through AT-SPI
+                { "GTK_IM_MODULE", "gtk-im-context-simple" },    // GTK's own input: no IBus/Fcitx (they see every keystroke), at the cost of CJK input methods
+                { "GST_PLUGIN_SYSTEM_PATH", gst.Length > 0 ? gst : "/usr/lib/gstreamer-1.0" },
+                { "GST_REGISTRY", Path.Combine(AppGuard.CacheDir, "gst-registry.bin") }, // its own plugin cache, not one in ~/.cache that names other files
+                { "VK_LOADER_LAYERS_DISABLE", "~implicit~" },    // no Vulkan layers from ~/.local/share/vulkan
+            };
+        }
+
+        public static bool NeedsRestart(System.Collections.IDictionary env, Dictionary<string, string> fixedEnv)
+        {
+            return env.Keys.Cast<string>().Any(k => !IsAllowed(k) && !fixedEnv.ContainsKey(k)) || fixedEnv.Any(kv => (string)env[kv.Key] != kv.Value);
+        }
+    }
 }

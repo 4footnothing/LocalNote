@@ -42,6 +42,7 @@ static class Tests
             TransferInterop();
             ImporterParity(samples);
             VaultLifecycle();
+            CleanStart();
             LinuxOnly();
         }
         catch (Exception e) { Console.WriteLine("FAIL crashed: " + e); fails++; }
@@ -205,6 +206,20 @@ static class Tests
         Check(Json.Bool(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"1112223334\"}"), "ok"), "Vault: emergency erase PIN set");
         Call(v, h, "lock");
         Check(Json.Str(Call(v, h, "unlock", "1112223334"), "error") == "reset" && !File.Exists(vf), "Vault: the emergency erase PIN erases everything");
+    }
+
+    static void CleanStart()
+    {
+        var fixedEnv = StartEnv.Fixed();
+        var clean = new System.Collections.Hashtable { { "HOME", "/home/u" }, { "PATH", "/usr/bin" }, { "WAYLAND_DISPLAY", "wayland-0" }, { "XDG_RUNTIME_DIR", "/run/user/1000" }, { "LC_ALL", "C" } };
+        foreach (var kv in fixedEnv) clean[kv.Key] = kv.Value;
+        Check(!StartEnv.NeedsRestart(clean, fixedEnv), "Clean start: the restarted copy's environment passes (no restart loop)");
+        string[] attacks = { "LD_PRELOAD", "GTK_IM_MODULE_FILE", "IBUS_ADDRESS", "XMODIFIERS", "LIBGL_DRIVERS_PATH", "__EGL_VENDOR_LIBRARY_DIRS", "VK_ICD_FILENAMES",
+            "GCONV_PATH", "FONTCONFIG_FILE", "WEBKIT_INSPECTOR_SERVER", "DOTNET_STARTUP_HOOKS", "GST_PLUGIN_PATH", "GIO_EXTRA_MODULES", "QT_PLUGIN_PATH" };
+        int caught = 0;
+        foreach (var a in attacks) { var e = (System.Collections.Hashtable)clean.Clone(); e[a] = "/tmp/evil"; if (StartEnv.NeedsRestart(e, fixedEnv)) caught++; }
+        var ibus = (System.Collections.Hashtable)clean.Clone(); ibus["GTK_IM_MODULE"] = "ibus";
+        Check(caught == attacks.Length && StartEnv.NeedsRestart(ibus, fixedEnv), "Clean start: all " + attacks.Length + " code-loading variables from the review force a clean restart, and so does a changed GTK_IM_MODULE");
     }
 
     static void LinuxOnly()

@@ -15,25 +15,22 @@ namespace LocalNote
         [DllImport("libc", SetLastError = true)] static extern int prctl(int option, ulong a2, ulong a3, ulong a4, ulong a5);
         const int PR_SET_DUMPABLE = 4;
 
-        /// <summary>
-        /// Environment variables that make a process load or run code that isn't ours, or open it up: library preloads, GTK/GIO/
-        /// GStreamer modules, WebKit's remote inspector (WEBKIT_INSPECTOR_SERVER, like the WebView2 variables on Windows, F18),
-        /// .NET startup hooks and diagnostics. Any program running as you can set them (~/.profile, a .desktop file).
-        /// </summary>
-        static readonly string[] Unsafe = { "LD_", "GTK_MODULES", "GTK3_MODULES", "GTK_PATH", "GTK_EXE_PREFIX", "GTK_DATA_PREFIX", "GTK_DEBUG", "GDK_DEBUG",
-            "GOBJECT_DEBUG", "GIO_EXTRA_MODULES", "GIO_MODULE_DIR", "GDK_PIXBUF_MODULE", "GST_", "WEBKIT_", "JSC_", "DOTNET_", "COMPlus_", "CORECLR_" };
-
-        static bool IsUnsafe(string k) { return Unsafe.Any(p => k.StartsWith(p, StringComparison.Ordinal)); }
+        [StructLayout(LayoutKind.Sequential)] struct RLimit { public ulong Cur, Max; }
+        [DllImport("libc", SetLastError = true)] static extern int setrlimit(int resource, ref RLimit limit);
+        const int RLIMIT_CORE = 4;
 
         static int Main(string[] args)
         {
-            // The variables above take effect when a process starts (the .NET runtime and the dynamic loader read them before
-            // Main), so clearing them here would be too late: start again without them. The clean copy doesn't restart.
-            if (Environment.GetEnvironmentVariable("DOTNET_EnableDiagnostics") != "0" || Environment.GetEnvironmentVariable("NO_AT_BRIDGE") != "1"
-                || Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k => IsUnsafe(k) && k != "DOTNET_EnableDiagnostics"))
-                return StartClean(args);
+            // Environment variables take effect when a process starts (the .NET runtime and the dynamic loader read them before
+            // Main), so clearing them here would be too late: start again with only the allowed ones. The clean copy doesn't restart.
+            var env = Environment.GetEnvironmentVariables();
+            var fixedEnv = StartEnv.Fixed();
+            if (StartEnv.NeedsRestart(env, fixedEnv))
+                return StartClean(args, fixedEnv);
             // No core dumps, and other programs of yours can't read this process's memory (ptrace, /proc/<pid>/mem): only root can (F26 on Windows).
             prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+            // And no core dumps from WebKit's own processes either, which hold the page (they inherit this limit; they aren't non-dumpable).
+            var noCore = new RLimit(); setrlimit(RLIMIT_CORE, ref noCore);
             N.Init();
 
             string[] relaunch = null;
@@ -88,13 +85,12 @@ namespace LocalNote
             return 2;
         }
 
-        static int StartClean(string[] args)
+        static int StartClean(string[] args, Dictionary<string, string> fixedEnv)
         {
             var psi = new ProcessStartInfo(Environment.ProcessPath) { UseShellExecute = false };
             foreach (var a in args) psi.ArgumentList.Add(a);
-            foreach (var k in psi.Environment.Keys.ToList()) if (IsUnsafe(k)) psi.Environment.Remove(k);
-            psi.Environment["DOTNET_EnableDiagnostics"] = "0"; // no diagnostics socket (memory dumps, tracing) for other programs to connect to
-            psi.Environment["NO_AT_BRIDGE"] = "1";             // no accessibility bridge: other programs can't read the window's text through AT-SPI
+            foreach (var k in psi.Environment.Keys.ToList()) if (!StartEnv.IsAllowed(k)) psi.Environment.Remove(k);
+            foreach (var kv in fixedEnv) psi.Environment[kv.Key] = kv.Value;
             try { Process.Start(psi).Dispose(); return 0; }
             catch (Exception e) { Console.Error.WriteLine("LocalNote couldn't restart itself: " + e.Message); return 1; }
         }
