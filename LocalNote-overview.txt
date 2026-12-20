@@ -1,12 +1,13 @@
 LOCALNOTE - TECHNICAL OVERVIEW FOR REVIEWERS
 =============================================
-Written 20 December 2026. Covers Windows 0.8.1, Android 1.4.0 and Linux 0.1.0.
+Updated 20 December 2026. Covers Windows 0.10.0, Linux 0.3.0 and Android 1.7.0.
 
 This file describes the whole project so another reviewer (human or AI model) can give informed
 reviews and suggestions without reading all the code first. It states what the app does, how it is
 built, what it protects against, what it deliberately does NOT protect against, what has and hasn't
-been tested, and which design decisions the owner has already made (please don't re-propose those
-without a new reason). Section 12 says what kind of feedback is wanted.
+been tested, which design decisions the owner has already made, and which earlier review points were
+done or rejected (please don't re-propose those without a new reason). Section 13 says what kind of
+feedback is wanted.
 
 
 CONTENTS
@@ -14,14 +15,15 @@ CONTENTS
   2. Repository layout, versions and conventions
   3. Architecture shared by all three platforms
   4. Cryptography and file formats
-  5. Windows version (0.8.1)
-  6. Android version (1.4.0)
-  7. Linux version (0.1.0)
+  5. Windows version (0.10.0)
+  6. Android version (1.7.0)
+  7. Linux version (0.3.0)
   8. Threat model: what is defended and what isn't
   9. Limitations (per platform, honest)
  10. Expectations and decisions already made
- 11. Testing status
- 12. How to review, and open questions
+ 11. Earlier reviews: what was done, what was rejected
+ 12. Testing status
+ 13. How to review, and open questions
 
 
 -----------------------------------------------------------------------------------------------
@@ -35,12 +37,14 @@ A private, fully offline note-taking app for one person, behind a 10-digit PIN.
   telemetry, no update checks. (Android has no INTERNET permission at all; the desktop apps block
   every network request from their web view.)
 - Notes move between devices only through one encrypted transfer file (.pnt) that opens with the
-  same PIN. Android, Windows and Linux all read and write the same format.
+  same PIN and, by default, a one-time transfer code. Android, Windows and Linux all read and write
+  the same format.
 - Import: Word (.docx), text/Markdown and Samsung Notes exports (.zip of .docx/.txt). Export: Word,
   text, PDF. Exports are NOT encrypted (that is what makes them usable elsewhere).
-- Extras: activity log (unlocks, wrong PINs, exports, transfers; encrypted), emergency erase
-  ("duress") PIN that wipes everything, idle/background auto-lock, "last opened / N wrong PINs since"
-  notice after each unlock.
+- Extras on all three platforms: activity log (unlocks, wrong PINs, exports, transfers; encrypted
+  with the notes' key), emergency erase ("duress") PIN that wipes everything, weak-PIN rejection with
+  a "suggest a random PIN" option, auto-lock. Desktop also: "last opened / N wrong PINs since" notice
+  after each unlock, idle-lock setting, a Settings panel on the computer's security posture.
 
 Origin: it began as an Android app called "Private Notes" (up to 1.3). The Windows version was a
 port, then hardened through many security passes. The Linux version was created from the Windows
@@ -49,7 +53,8 @@ code. Since Android 1.4.0 everything is called LocalNote.
 Owner profile: a single private user, security-minded, running Windows 10 Pro on an admin account
 (standard account + UAC "Always notify" + BitLocker have been recommended; BitLocker is currently
 off). Repository: github.com/4footnothing/LocalNote (private, MIT). The repo must stay anonymous:
-commits as 4footnothing with the GitHub noreply address, no real names or emails anywhere.
+commits as 4footnothing with the GitHub noreply address and a UTC timestamp (TZ=UTC), no real names,
+emails or machine names anywhere.
 
 
 -----------------------------------------------------------------------------------------------
@@ -61,42 +66,46 @@ Desktop\Secure is the git repository root.
     README.md              overview of the three platforms, version and commit rules
     LICENSE                MIT
     LocalNote-overview.txt this file
+    review1.txt            the first outside reviews (Gemini and Claude); see section 11
     Windows\               C# (.NET Framework 4.8) + WebView2.   build.ps1 -> out\LocalNote.exe
-      src\                 Vault, Crypto, Tpm, AppGuard, Watchdog, SecureInput, MainForm, ...
+      src\                 Vault, Crypto, Transfer, Tpm, AppGuard, Watchdog, SecureInput, MainForm, PcCheck, ...
       web\index.html       the UI (one self-contained HTML file, embedded in the exe)
-      test\                Tests.cs (self-checks), run-tests.ps1, ui.ps1 (UI automation), interop\
-      SECURITY.md          full security audit: findings F1-F39, threat model, how to test
+      test\                Tests.cs (self-checks), run-tests.ps1, ui.ps1 (UI automation), interop\ (Java harness)
+      update.ps1           updates an installed copy while keeping its file protection
+      SECURITY.md          full security audit: findings F1-F41, threat model, how to test
       LocalNote\           the owner's real installed copy (gitignored, ACL-protected)
     Android\               Java, no Gradle.                       build.ps1 -> out\LocalNote.apk
-      src\app\privatenotes\  Vault, Transfer, Importer, Exporter, Argon2, MainActivity, UsbTransfer
-      assets\index.html    the UI (older sibling of the Windows page)
+      src\app\privatenotes\  Vault, Transfer, Importer, Exporter, Argon2, MainActivity, SecureWebView, UsbTransfer
+      assets\index.html    the UI (older sibling of the desktop page)
       tools\Package.java, Sign.java   APK packaging (zipalign-equivalent) and signing (apksig)
+      test\jvm\            reflection-based JVM tests (Argon2, importer, weak PIN, ...)
       keys\                signing key + password: GITIGNORED, must never be committed
     Linux\                 C# (.NET 10) + GTK 3 + WebKitGTK.      build.ps1 -> out/LocalNote
-      src\                 Vault/Crypto/Transfer/... (copied from Windows), Native, MainWindow, Platform
-      web\index.html       the Windows page adapted for Linux
-      test\                Tests.cs (core self-checks, run on Windows), run-tests.ps1
+      src\                 Vault/Crypto/Transfer/... (copied from Windows), Native, MainWindow, Platform, Program
+      web\index.html       the desktop page adapted for Linux
+      test\                Tests.cs (core self-checks, run on Windows), run-tests.ps1, interop\
 
 Each platform folder is an independent copy of the app with its own version number. There is no
 shared source between folders (deliberate: one platform can change without touching the others).
-Consequence for reviewers: a fix to shared logic (vault, transfer, importer) usually needs to be
-made in two or three places. Windows tests and Linux tests compile the Android Java code as a
+Consequence for reviewers: a fix to shared logic (vault, transfer, importer, the page) usually needs to
+be made in two or three places. Windows tests and Linux tests compile the Android Java code as a
 reference implementation and check byte-for-byte compatibility against it.
 
 Versions: a.b.c. a = main version (0 while in beta; Android is already past 1), b = new features or
 new encryption, c = bug fixes.
-Commit messages start with version and platform: "0.8.1 (Windows): what changed".
-Tags and GitHub pre-releases are per platform: windows-0.8.1, android-1.4.0, linux-0.1.0
-(tags 0.1.0 ... 0.8.0 before the split are Windows releases). Release notes carry the SHA-256 of
-the build; binaries are not attached. Windows and Linux builds are deterministic.
+Commit messages start with version and platform: "0.10.0 (Windows): what changed".
+Tags and GitHub pre-releases are per platform: windows-0.10.0, linux-0.3.0, android-1.7.0
+(tags 0.1.0 ... 0.8.0 before the split are Windows releases). Release notes carry the SHA-256 of the
+build; binaries are not attached. Windows and Linux builds are deterministic.
 
 Build requirements (everything is built on the Windows PC):
 - Windows: PowerShell; build.ps1 downloads the Roslyn compiler and WebView2 SDK from nuget.org,
-  checked against pinned SHA-512s.
+  checked against pinned SHA-512s. Tests need a JDK (for the Android interop harness).
 - Android: JDK 17+; build.ps1 downloads android.jar (platform 34), aapt2, d8/r8 and apksig from
   Google, checked against pinned SHA-256s. No Python on the PC, hence the Java packaging tools.
 - Linux: build.ps1 downloads the .NET 10 SDK (pinned SHA-512) and publishes a self-contained,
-  single-file linux-x64 binary (about 39 MB, runtime included).
+  single-file linux-x64 binary (about 39 MB, runtime included). No Linux machine or WSL is available,
+  so the GTK window has never been run.
 
 
 -----------------------------------------------------------------------------------------------
@@ -105,7 +114,7 @@ Build requirements (everything is built on the Windows PC):
 Every version = one HTML/JS page (the whole UI: PIN pad, editor, settings, dialogs) running in the
 platform's web view, plus a native "host" that owns all secrets, files and crypto.
 
-  page (index.html, untrusted with nothing: it only ever sees decrypted notes while unlocked)
+  page (index.html: it only ever sees decrypted notes while unlocked)
      |  window.VaultBridge.call(id, method, arg)   -> host
      |  window.__resolve(id, resultJson) and other window.__xxx(...) callbacks  <- host
   host (Java on Android, C# on Windows/Linux)
@@ -120,7 +129,9 @@ Results are JSON {"ok":true,...} or {"ok":false,"error":"code"}.
 
 The page keeps the decrypted notes JSON in memory while unlocked and sends the whole JSON back on
 every save (the vault re-encrypts the full body each time). Images and media are stored as separate
-encrypted blobs and fetched by id.
+encrypted blobs and fetched by id. Paste is plain text only, and every note's HTML goes through an
+allowlist sanitizer that rebuilds elements without their attributes (no script, event handlers, links,
+SVG or IMG), on all three pages.
 
 Locking: the page locks itself on "__appHidden" (window minimised, backgrounded, screen locked,
 sleep) and the host drops the key a few seconds later regardless. On the desktop, after a lock the
@@ -133,7 +144,11 @@ locking before this change).
 4. CRYPTOGRAPHY AND FILE FORMATS
 -----------------------------------------------------------------------------------------------
 PIN: exactly 10 digits for new vaults (10^10 possibilities). Older Android vaults (pre-1.3, 6-digit
-PIN, PBKDF2) are force-upgraded on first unlock.
+PIN, PBKDF2) are force-upgraded on first unlock. New PINs (setup, change, upgrade, erase PIN) are
+refused when weak: 3 or fewer different digits, a block of up to 5 digits repeated (1212121212,
+1234512345), or the same step all along (0123456789, 9876543210). Same rule in host and page on all
+three platforms; existing PINs and PINs restored from a transfer file aren't checked. The page can
+suggest a random PIN (crypto.getRandomValues, rejection sampling, never weak).
 
 Key hierarchy (vault.bin):
   data key: random 256-bit, encrypts the notes body with AES-256-GCM, header as associated data.
@@ -143,13 +158,15 @@ Key hierarchy (vault.bin):
               authorisation value = HMAC-SHA256(PIN key, "LocalNote TPM authorisation v1"), so every
               guess must go through the TPM's anti-hammering lockout. keyMode 2.
             - Android: a non-exportable AES-GCM key in the Android Keystore (no user-auth binding).
+              Since 1.5.0 there is no silent fallback to PIN-only if the Keystore fails.
             - No TPM (Windows without TPM, and ALL Linux vaults): nothing; keyMode 0 ("PIN only"),
               compensated by heavier Argon2id.
 
 Argon2id settings (own implementation in each language, checked against RFC 9106 test vectors and
 against each other):
-  standard (TPM / Android / transfer files): t=3, m=64 MiB, p=4
-  no-TPM vaults (ARGON_NO_TPM):              t=4, m=512 MiB, p=4 (about 1 s per guess)
+  vault, standard (TPM / Android):        t=3, m=64 MiB,  p=4
+  vault, no TPM (ARGON_NO_TPM):            t=4, m=512 MiB, p=4 (about 1 s per guess)
+  transfer files (ARGON_TRANSFER, 0.10+): t=4, m=128 MiB, p=4 (phones still open them)
   Older weaker PIN-only vaults are upgraded at unlock with a checked backup.
 
 vault.bin layout (version 2):
@@ -157,130 +174,159 @@ vault.bin layout (version 2):
   | wrapLen(2) | wrapped | iv(12) | AES-GCM body (ciphertext||tag)
   Parsing validates every field range (iterations 1-20, memory 8 MiB-1 GiB, lanes 1-16, PIN 4-16).
 
-Other files in the data folder:
+Other files in the data folder (same on all platforms unless noted):
   images\<16-hex-id>.bin  "PNI1" (pictures) or "PNM1" (videos/sounds) | iv | AES-GCM with the data
                           key; the magic and id are in the associated data, so blobs can't be swapped
                           or reinterpreted.
-  logmain.bin             activity log, AES-GCM with the data key (needs the PIN to read).
-  log.bin + logkey.bin    "pending" log for events while locked (wrong PINs); on Windows its key is a
-                          no-auth TPM key, otherwise stored plainly (it only holds locked-time events);
-                          folded into logmain.bin at the next unlock. Max 300 entries.
+  logmain.bin             activity log history, "PNL1" | iv | AES-GCM with the data key (needs the PIN).
+                          (Android since 1.5.0; before, its whole log was a Keystore-only file.)
+  log.bin (+ logkey.bin)  "pending" log for events while locked (wrong PINs); its key is a no-auth TPM
+                          key on Windows, a no-auth Keystore key on Android, stored plainly on Linux.
+                          Folded into logmain.bin at the next unlock. Max 300 entries.
   duress.bin              "PND1" | salt | HMAC-SHA256(Argon2id(duress PIN, salt), "LocalNote duress v1").
-  prefs.json              theme, idle minutes, wrong-PIN counter and wait (NOT encrypted, see limits).
+  prefs.json / Android SharedPreferences: theme, idle minutes, wrong-PIN counter and wait (NOT encrypted).
   All writes: temp file, flush to disk, atomic rename.
 
 Wrong PINs: 5 free attempts, then app-level waits doubling from 30 s to 15 min, plus (Windows) the
-TPM's own lockout. No wipe-after-N (owner's decision, see 10).
+TPM's own lockout. No wipe-after-N (owner's decision, see 10). During a wait the PIN pad stays usable:
+a normal PIN typed then isn't checked or counted, but the emergency erase PIN still works (it's
+checked before the wait).
+
+Emergency erase PIN: set in Settings with the real PIN, must differ from it in at least 3 digits,
+turned off by a PIN change or upgrade. Entering it on the lock screen erases notes, images, the log
+(and its key) and settings, and shows the first-run screen. Erase deletes the TPM/Keystore key first
+(crypto-erase), then files.
 
 Transfer file (.pnt), identical on all platforms:
   header: "PNT1" | version 1 | kdfType | pinLength | iterations | memoryKiB | lanes | salt(16) | noncePrefix(8)
-  body  : chunks of up to 1 MiB, each AES-256-GCM with key = Argon2id(PIN, salt) [standard settings],
-          iv = noncePrefix | chunkIndex, associated data = header | chunkIndex | finalFlag
-          (prevents reordering, truncation and header tampering).
+  kdfType 2: key = Argon2id(PIN, salt).
+  kdfType 3 (transfer code; Windows 0.10.0, Linux 0.3.0, Android 1.7.0): key = Argon2id(PIN | 0x00 | code,
+          salt), code = 16 Crockford base32 characters (80 bits from the system RNG), shown once on the
+          sending device, never stored. On by default; older versions reject coded files ("bad header"),
+          so it can be turned off per transfer. Entry is forgiving (case, spaces, dashes, O/0, I/L/1).
+  body  : chunks of up to 1 MiB, each AES-256-GCM, iv = noncePrefix | chunkIndex, associated data =
+          header | chunkIndex | finalFlag (prevents reordering, truncation and header tampering).
   payload (decrypted): "PNP1" then records kind | name | length | data: meta (device, theme, app
           version "1.3"), data (the notes JSON), log, images. Ends with kind 0.
   The file name "Private Notes transfer <date>.pnt" is kept on purpose: older phones and the
   Windows/Linux "find on phone" feature search for it.
-  Everything inside is encrypted; only KDF parameters, salt and PIN length are readable.
-  Not TPM- or Keystore-bound (it must open on another device), so it can be attacked offline.
-  Videos and sounds are not included (the phone app shows pictures only).
-  The source device KEEPS its notes after a transfer (the screen suggests erasing them manually
-  once the other device works). The target refuses to restore over existing notes, and deletes the
-  .pnt after a successful restore.
+  Only KDF parameters, salt and PIN length are readable. Videos and sounds aren't included (the phone
+  app shows pictures only). The source device KEEPS its notes after a transfer. The target refuses to
+  restore over existing notes, and deletes its copy of the .pnt after a successful restore; the pages
+  remind the user to delete copies left on the phone or a stick.
 
 
 -----------------------------------------------------------------------------------------------
-5. WINDOWS VERSION (0.8.1)
+5. WINDOWS VERSION (0.10.0)
 -----------------------------------------------------------------------------------------------
 Stack: C# on .NET Framework 4.8 (present on every Windows 10/11), WinForms window, WebView2
 (Chromium) for the page, one exe of about 1.6 MB with WebView2 assemblies embedded. Built with a
 pinned Roslyn csc, /deterministic. Data: %LOCALAPPDATA%\LocalNote\data.
 
-Protections (see Windows\SECURITY.md for details and the history F1-F39):
+Protections (see Windows\SECURITY.md for details and the history F1-F41):
 - Vault: PIN + TPM as in section 4. Data key in memory: CryptProtectMemory in a VirtualLock'ed page,
   opened into a pinned array only per operation.
 - Capture: window has WDA_EXCLUDEFROMCAPTURE (screenshots, sharing, recording show nothing); the
   app refuses to open if Windows won't apply it.
 - Keyloggers: low-level keyboard hook takes keystrokes off the queue while the app is in front and
   injects them into the page directly; the PIN pad reshuffles after every digit and keys 1-0 select
-  button POSITIONS, so even a logger that sees keys learns nothing. Verified with physical typing
-  against hook, raw-input and polling loggers.
-- UI Automation: page kept aria-hidden except the focus path (Chromium ignores aria-hidden on the
-  focused element's ancestors); title/search boxes are contenteditable divs so their value isn't
-  exposed (F17, F33).
-- Process shield: process DACL limited to SYNCHRONIZE | QUERY_LIMITED | TERMINATE (+ OWNER RIGHTS)
-  on LocalNote.exe and every msedgewebview2.exe descendant, so other programs of the same user can't
-  read memory, inject or debug (F26). Process mitigations: Microsoft-signed DLLs only, no extension
-  points.
-- Watchdog (F29): scans the system handle table; a foreign handle with memory rights to the app ->
-  lock + restart + warning naming the program; PIN entry refused while it lasts.
+  button POSITIONS. Verified with physical typing against hook, raw-input and polling loggers.
+- UI Automation: page kept aria-hidden except the focus path; title/search boxes are contenteditable
+  divs so their value isn't exposed (F17, F33).
+- Process shield (F26): process DACL limited to SYNCHRONIZE | QUERY_LIMITED | TERMINATE (+ OWNER
+  RIGHTS) on LocalNote.exe and every msedgewebview2.exe descendant. Process mitigations:
+  Microsoft-signed DLLs only, no extension points, no remote/low-integrity images, system fonts only,
+  strict handle checks.
+- Thread shield (F40, 0.9.0): every thread of the app and its WebView2 processes gets a protected DACL
+  (wait, query, set priority only; SYSTEM full). Before, any program running as the user could
+  suspend a thread and set its registers (thread hijacking without memory access), bypassing F26.
+  The watchdog walks the app's threads every 100 ms with NtGetNextThread (through query handles kept
+  from before the process shield) and shields new ones. Measured after: 0 of 17 app threads and 0 of
+  191 WebView2 threads openable with suspend/context rights.
+- Watchdog (F29, extended in F40): scans the system handle table; a foreign desktop program holding
+  a process handle with memory rights or a thread handle with suspend/context/impersonation rights ->
+  lock + restart + warning naming it; PIN entry refused while it lasts. The start-up self-check covers
+  the process and the main thread, so a launcher keeping either handle is shaken off (restart).
+- Explorer PIN prompt (F41, 0.9.0): --approve (the Explorer copy hook's move/delete confirmation)
+  only starts a fresh copy (--approve-run), closes the full handle at once, waits on a wait-only
+  handle and relays the exit code. The fresh copy refuses if any foreign handle stays, and runs the
+  watchdog. Before, any program could open the genuine PIN prompt while holding full access to it.
 - Fake input (F27): copy/export/PDF need physical keyboard/mouse input in the app within 10 s; the
-  idle lock only counts physical input (low-level hooks distinguish injected input). Touch/pen
-  counted via raw input (F30, untested: no touch hardware).
-- Environment: WEBVIEW2_* / COREWEBVIEW2_* variables cleared (a planted --remote-debugging-port
-  opened the unlocked page to DevTools before F18). WebView2: InPrivate, devtools off, crash
-  reporting local-only and deleted, network features off, every non-app request blocked.
-- Files: ACL "Everyone deny delete/write" on the exe, deny delete + create on the app folder (no
-  DLL planting) and data; an Explorer copy hook asks for the PIN before Explorer moves/deletes the
-  app; a moved app asks for the PIN before opening notes; a copy of the exe opens in "copy mode"
-  with no notes. Data folder excluded from Windows Search; WER exclusion.
+  idle lock only counts physical input. Touch/pen via raw input (F30, untested: no touch hardware).
+- Environment: WEBVIEW2_* / COREWEBVIEW2_* variables cleared (F18). WebView2: InPrivate, devtools
+  off, crash reporting local-only and deleted at start and on close, network features off, every
+  non-app request blocked.
+- Files: ACL "Everyone deny delete/write" on the exe, deny delete + create on the app folder and
+  data; an Explorer copy hook asks for the PIN before Explorer moves/deletes the app; a moved app asks
+  for the PIN before opening notes; a copy of the exe opens in "copy mode" with no notes.
 - Clipboard: copied text marked to stay out of clipboard history/cloud clipboard/monitors, cleared
   after 60 s or on lock if unchanged. File dialogs keep names out of Recent Items (F34).
-- Media: images re-encoded (max 1600 px, EXIF dropped); videos/sounds have metadata stripped
-  (Media.cs parses MP4/MOV/M4A/MP3/WAV and removes location, dates, device). Served to the player
-  from memory via a virtual host with byte ranges.
+- Media: images re-encoded (max 1600 px, EXIF dropped); videos/sounds have metadata stripped.
 - Locks: idle 1-15 min (default 5), about 1 min in the background, minimised, closed, Windows lock,
   user switch, RDP disconnect, sleep, screen saver.
-- Settings > This PC: shows BitLocker, page-file encryption and hibernation status with advice.
-
-Updating the installed app: there is no in-app updater. The owner's installed exe was updated to
-0.8.1 by removing the exe's deny ACE, overwriting and re-adding the exact same ACE (via .NET; note
-that "icacls /deny" adds SYNCHRONIZE, which blocks even launching).
+- Settings > This PC: account type (standard / admin / elevated), UAC level, Secure Boot, BitLocker,
+  page-file encryption, hibernation, each with advice.
+- Updating: no in-app updater. update.ps1 -Sha256 <release hash> checks the new exe, removes the
+  installed exe's deny entry, overwrites it, re-adds exactly the app's entry (via .NET; "icacls /deny"
+  adds SYNCHRONIZE and blocks launching), verifies the hash and keeps a backup.
 
 
 -----------------------------------------------------------------------------------------------
-6. ANDROID VERSION (1.4.0)
+6. ANDROID VERSION (1.7.0)
 -----------------------------------------------------------------------------------------------
 Stack: Java (source level 8), min SDK 26 (Android 8), target SDK 34, no Gradle, no libraries.
-UI in a WebView from assets/index.html. Package id app.privatenotes (kept from Private Notes so 1.4.0
-installs over 1.3 and keeps notes). Signed with keys\release.p12 (v2+v3 signatures).
+UI in a WebView from assets/index.html. Package id app.privatenotes (kept from Private Notes so newer
+versions install over 1.3 and keep notes). Signed with keys\release.p12 (v2+v3 signatures).
 
 Protections:
-- Vault: Argon2id PIN key + Android Keystore wrap (hardware-backed where the phone supports it).
+- Vault: Argon2id PIN key + Android Keystore wrap (hardware-backed where the phone supports it); no
+  silent PIN-only fallback (1.5.0).
 - No INTERNET permission; allowBackup=false and data-extraction rules exclude everything.
 - FLAG_SECURE on the window (no screenshots, hidden in the recent-apps preview).
-- WebView: no file access, safe-browsing and metrics off.
-- Locks when the app is left. App-level wrong-PIN waits as on Windows.
+- 1.5.0: WebView hidden from accessibility services (IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+  setAccessibilityDataSensitive on API 34+), autofill, content capture and the assistant (empty
+  virtual structures); taps filtered while another app draws over it (tapjacking).
+- Keyboard: IME_FLAG_NO_PERSONALIZED_LEARNING on every input connection.
+- Clipboard (1.5.0): copy/cut go through the bridge; ClipData marked EXTRA_IS_SENSITIVE (out of
+  Gboard/Samsung clipboard history and Android 13+ previews), cleared after 60 s or when the app is
+  left, unless something else was copied since.
+- Activity log (1.5.0): split like the desktop, history under the data key; "Erase all notes"
+  removes it. Old logs migrate at the first unlock.
+- Emergency erase PIN (1.6.0), same format and behaviour as the desktop.
+- Locks when the app is left; 60 s grace while its own picker or USB settings are open (was 3 min).
 - Transfer to another phone over a USB cable (phone as USB host) or by saving the .pnt + the APK
-  ("LocalNote (install).apk") to a folder. Import from Samsung Notes via the share sheet.
+  ("LocalNote (install).apk") to a folder; transfer code since 1.7.0. Import via the share sheet.
 
-1.4.0 changed only the name (LocalNote in the launcher, screens, install file name) and the build
-(build.ps1 on Windows replacing a Linux-only build.sh). It has NOT yet been installed on a phone.
-Note: the Vault.java header comment still describes the old PBKDF2 scheme; the code uses Argon2id.
+Versions 1.4.0 to 1.7.0 have NOT been installed on a phone yet (built, signed and verified only).
 
 
 -----------------------------------------------------------------------------------------------
-7. LINUX VERSION (0.1.0)
+7. LINUX VERSION (0.3.0)
 -----------------------------------------------------------------------------------------------
 Stack: C# on .NET 10 (LTS to Nov 2028), self-contained single-file linux-x64 binary, invariant
-globalization, startup hooks disabled. Window: GTK 3 + WebKitGTK through plain P/Invoke
-(function pointers to [UnmanagedCallersOnly] callbacks; no binding libraries). Uses the 4.1 API
+globalization, startup hooks disabled. Window: GTK 3 + WebKitGTK through plain P/Invoke (function
+pointers to [UnmanagedCallersOnly] callbacks; no binding libraries). Uses the 4.1 API
 (libwebkit2gtk-4.1) and falls back to 4.0. Needs libgtk-3-0 and libwebkit2gtk-4.1-0 installed.
 Core (Vault, Transfer, Importer, Exporter, Media, Argon2) copied from Windows; Crypto rewritten
 (.NET AesGcm on OpenSSL, own JSON writer + System.Text.Json reader returning the same shapes as
-JavaScriptSerializer); Images via gdk-pixbuf; Platform.cs replaces AppGuard/Tpm/PcCheck/PhoneLink.
+JavaScriptSerializer); Images via gdk-pixbuf; Platform.cs replaces AppGuard/Tpm/PcCheck/PhoneLink and
+holds the start-environment allow-list (StartEnv).
 
 Behaviour and protections:
 - Vault: PIN only (Tpm.Available() = false), so every vault uses Argon2id 512 MiB t=4 and the page
   shows "Reduced protection". Data in $XDG_DATA_HOME/LocalNote (default ~/.local/share/LocalNote),
   folders 0700, files 0600.
 - Data key in memory: native page, mlock + MADV_DONTDUMP, copied to a pinned array per operation.
-- Process: prctl(PR_SET_DUMPABLE, 0): other same-user programs can't ptrace it or read
-  /proc/<pid>/mem, and no core dumps. Does NOT cover WebKit's own WebProcess/NetworkProcess.
-- Clean start: if LD_*, GTK/GIO/GStreamer module paths, GTK_DEBUG, WEBKIT_* (remote inspector),
-  JSC_*, DOTNET_*/COMPlus_*/CORECLR_* are set, or DOTNET_EnableDiagnostics != 0, or NO_AT_BRIDGE
-  != 1, it restarts itself with those removed and DOTNET_EnableDiagnostics=0 (no .NET diagnostics
-  socket) and NO_AT_BRIDGE=1 (no AT-SPI accessibility bridge). Costs one extra process start.
+- Process: prctl(PR_SET_DUMPABLE, 0) (other same-user programs can't ptrace it or read
+  /proc/<pid>/mem) and RLIMIT_CORE 0, which WebKit's processes inherit (they aren't non-dumpable).
+- Clean start (0.2.0): unless the environment is exactly an allow-list (HOME, USER, LOGNAME, PATH,
+  SHELL, DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS, LANG/LANGUAGE/LC_*, TZ, XDG_*,
+  a few display-scale/cursor settings) plus fixed values, it restarts itself with that. Fixed values:
+  DOTNET_EnableDiagnostics=0 (no diagnostics socket), NO_AT_BRIDGE=1 (no AT-SPI bridge),
+  GTK_IM_MODULE=gtk-im-context-simple (no IBus/Fcitx, which receive every keystroke),
+  GST_PLUGIN_SYSTEM_PATH = system plugin folders only (not ~/.local/share/gstreamer-1.0) with
+  GST_REGISTRY in the app's own cache, VK_LOADER_LAYERS_DISABLE=~implicit~. 0.1.0 used a block-list,
+  which missed GTK_IM_MODULE_FILE, IBUS_ADDRESS/XMODIFIERS, GL/VA/Vulkan driver paths and GCONV_PATH.
 - WebKit: ephemeral context (nothing on disk), cache model "document viewer", private secure scheme
   localnote://app/, every other navigation/new window/download refused, devtools off, local
   storage/DB/page cache/WebRTC/media stream off, context menu disabled entirely, CSP in the page.
@@ -288,20 +334,21 @@ Behaviour and protections:
 - Single instance via flock on instance.lock; a second launch forwards file paths over a Unix
   socket in $XDG_RUNTIME_DIR.
 - Locks: minimised, about 1 min not active, idle (GDK input events in the window), screensaver /
-  screen lock (D-Bus: org.gnome/org.freedesktop/org.cinnamon/org.mate ScreenSaver ActiveChanged,
-  logind Session.Lock), sleep (logind PrepareForSleep). Restarts itself after a lock.
-- Clipboard: cleared after 60 s or on lock if unchanged (no history-exclusion flags).
-- File dialogs: GtkFileChooserNative (uses the desktop portal); chosen files removed from GTK's
-  recent-files list afterwards.
+  screen lock (D-Bus ScreenSaver ActiveChanged for GNOME/freedesktop/Cinnamon/MATE, logind
+  Session.Lock), sleep (logind PrepareForSleep). Restarts itself after a lock.
+- Clipboard: copied text offered with KDE's x-kde-passwordManagerHint = secret (Klipper and others
+  leave it out of history), cleared after 60 s or on lock if unchanged. The PRIMARY selection
+  (selected text, middle-click paste) is cleared when the app hides or closes.
+- File dialogs: GtkFileChooserNative; chosen files removed from GTK's recent-files list afterwards.
 - PDF export: hidden script-free WebKit view printed to file (A4).
 - Phone transfer: via the GVfs MTP mount (/run/user/<uid>/gvfs/mtp:*); not on KDE (kio-mtp).
-- Settings > This computer: LUKS detection for the data drive (dm-crypt, also under LVM; ecryptfs)
-  and swap status (none / zram or dm-crypt / plain).
+- Settings > This computer: LUKS for the data drive (dm-crypt, also under LVM; ecryptfs), swap status
+  (none / zram or dm-crypt / plain), session type (X11 or Wayland), Yama ptrace_scope.
 - "Move app" hidden (meaningless on Linux). "Delete app" erases everything and deletes the binary.
 
 STATUS: built and core-tested only. The GTK/WebKit window has never been started on a Linux
-desktop (no Linux machine or WSL on the build PC). Expect first-run bugs in Native.cs/MainWindow.cs
-(signal signatures, struct offsets, custom-scheme URI matching, print-to-file settings).
+desktop. Expect first-run bugs in Native.cs/MainWindow.cs (signal signatures, custom-scheme URI
+matching, print-to-file settings, clipboard callbacks).
 
 
 -----------------------------------------------------------------------------------------------
@@ -310,24 +357,28 @@ desktop (no Linux machine or WSL on the build PC). Expect first-run bugs in Nati
 Defended (in rough order of strength):
 - Theft or copy of the files / disk (Windows with TPM, Android with Keystore): ciphertext only;
   PIN guessing must go through that device's hardware.
+- A copied transfer file made with a transfer code: infeasible to open without the code (80 bits).
 - Other programs running as the same user while the app is LOCKED: nothing secret in memory
   (relaunch on lock), files encrypted.
-- Other same-user programs while UNLOCKED (Windows: strongest; Linux: partial): memory reads, DLL
-  injection, screen capture, keylogging, UI Automation scraping, clipboard history, fake input.
+- Other same-user programs while UNLOCKED (Windows: strongest; Android: OS sandbox; Linux: partial):
+  memory reads, thread hijacking, DLL/environment injection, screen capture, keylogging, accessibility
+  scraping, clipboard history, fake input (Windows), launchers keeping handles (Windows).
 - Someone walking up to the computer: idle/background/minimise/screen-lock auto-lock.
-- Coercion: optional emergency-erase PIN (wipes and looks freshly installed).
-- A stolen PIN used while you're away: "last opened / wrong PINs since" notice + activity log.
+- Coercion: optional emergency-erase PIN (wipes and looks freshly installed), also during a wait.
+- A stolen PIN used while you're away: "last opened / wrong PINs since" notice (desktop) + log.
+- Weak PIN choices: refused for new PINs.
 - Malicious import files: hostile .docx/.zip are bounded (deep nesting, huge names, zip bombs,
-  20 MB file limit) and parsed in memory.
+  20 MB file limit) and parsed in memory; note HTML is rebuilt by an allowlist sanitizer.
 
 Explicitly NOT defended (boundaries, documented to the owner):
 - Administrator/root or kernel-level malware while unlocked: can read memory, keylog at driver
   level, grab the screen. The Windows watchdog notices most user-mode admin tools but can be
   bypassed. Only a standard (non-admin) account reduces this.
 - PIN phishing: a lookalike window or a swapped exe asking for the PIN. Declared unfixable without
-  a second factor (Windows Hello was built in 0.6.0 and withdrawn at the owner's request).
-- Offline guessing of a .pnt transfer file, or of a PIN-only vault (no TPM, and all of Linux):
-  10^10 PINs x Argon2id cost is expensive but within reach of a determined, well-funded attacker.
+  a second factor (Windows Hello was built in 0.6.0 and withdrawn at the owner's request). The real
+  exe can no longer be abused for this via --approve (F41).
+- Offline guessing of a PIN-only vault (no TPM, and all of Linux) or of a transfer file made
+  without a code: 10^10 PINs x Argon2id cost is expensive but within reach of a determined attacker.
 - Deletion: anyone with write access (or admin) can destroy the notes. There is no backup feature
   beyond the transfer file.
 - Exports (Word/text/PDF) are plaintext by design.
@@ -341,40 +392,50 @@ All platforms
 - Single user, single device per vault; no sync, no multi-device merge (a restore needs an empty app).
 - The whole notes JSON is re-encrypted on each save: fine for personal note volumes, slow for
   very large vaults. Clips are encrypted whole in memory (100 MB cap per clip).
-- prefs.json (wrong-PIN counter and wait) is unencrypted; same-user malware can reset the app-level
-  wait (the TPM lockout on Windows can't be reset that way).
-- The transfer file uses the lighter Argon2id (64 MiB) because phones must open it.
+- The wrong-PIN counter and wait are unencrypted; same-user malware can reset the app-level wait
+  (the TPM lockout on Windows can't be reset that way; without a TPM, malware could copy the vault
+  and guess offline anyway).
+- Changing the PIN re-wraps the same data key: an old copy of vault.bin plus the old PIN still opens
+  current notes on Android and on PIN-only vaults (Windows with TPM is safe: the old TPM key is
+  deleted). Planned fix: rotate the data key on PIN change (section 13).
+- Coded transfer files need the new versions on both sides; the code must be written down at once.
 - Exporting removes protection from whatever is exported.
 - Each platform folder duplicates the core logic; fixes must be ported by hand.
+- On PIN-only vaults (Linux, Windows without TPM) the emergency erase only deletes files: a copy made
+  earlier, or blocks recovered from an SSD, can still be guessed offline.
 
 Windows
 - Admin account on the owner's PC; BitLocker off (page file and hibernation file can hold note text
-  from memory while unlocked).
-- Wrong PINs share the TPM anti-hammering counter with Windows Hello sign-in (4 failures in 8 h
-  blocked Windows' TPM PIN keys for a standard user during testing).
+  from memory while unlocked). Settings shows this.
+- Wrong PINs share the TPM anti-hammering counter with Windows Hello sign-in.
+- A brand-new thread is unshielded for up to 100 ms until the watchdog's next pass; a handle grabbed
+  in that window is flagged at the next check. Windows 11 24H2+ hides handle-table object addresses
+  from non-admin programs, which blinds the watchdog there (noted shortcut).
 - File dialogs aren't excluded from capture (they show file names, not notes).
 - A same-drive "move" from a command prompt bypasses the Explorer hook (the app then asks for the
-  PIN on start). No in-app updater.
+  PIN on start).
 - WebP/HEIC images aren't decoded (GDI+). HEVC videos need Windows' HEVC extension to play.
 - Screen readers are deliberately unsupported (the page is always hidden from UI Automation).
 
 Android
 - Keystore key has no user-authentication binding: with root on the phone, an attacker could use
   the Keystore as an oracle and brute-force the PIN on the device (still Argon2id-limited).
-- Older WebView-based UI; videos and sounds aren't supported on the phone.
-- 1.4.0 untested on a device. Losing keys\ means no future updates to installed copies.
+- Accessibility services can't read the app by design, so TalkBack doesn't work in it.
+- Videos and sounds aren't supported on the phone. 1.4.0-1.7.0 untested on a device.
+- Losing keys\ means no future updates to installed copies.
 
 Linux
 - No TPM: offline guessing of a copied vault is possible (about 1 s per guess per core).
-- X11 sessions: any client can screenshot and read keystrokes; nothing the app can do. Wayland
-  isolates apps. No equivalent of the Windows keyboard shield, capture exclusion, process DACL on
-  WebKit's processes, watchdog, fake-input check, or protection against moving/deleting the app.
-- WebKit's helper processes aren't non-dumpable; with Yama ptrace_scope=0 (some distros) same-user
-  programs may be able to ptrace them.
+- X11 sessions: any client can screenshot and read keystrokes; Wayland isolates apps. No equivalent
+  of the Windows keyboard shield, capture exclusion, thread shield/watchdog, fake-input check, or
+  protection against moving/deleting/replacing the program file (it's an ordinary user file).
+- GTK's built-in input method only: no IBus/Fcitx, so no Chinese/Japanese/Korean input methods.
+- WebKit's helper processes aren't non-dumpable; with Yama ptrace_scope=0 same-user programs may be
+  able to ptrace them (shown in Settings).
+- Per-user config files that some libraries read (for example ~/.asoundrc) are outside the app's
+  control. The allow-list removes variables Flatpak/Nix-style setups may need.
 - No context menu (copy/paste only via keyboard shortcuts). Media served without byte ranges, so
   seeking in long videos may fail. Phone transfer only on GVfs desktops.
-- The clean-restart removes LD_LIBRARY_PATH/GST_PLUGIN_*/GIO_* which Flatpak/Nix-style setups may
-  need; it targets normal distro installs.
 - Entirely untested on a real Linux desktop.
 
 
@@ -384,22 +445,25 @@ Linux
 Expectations the owner has stated or confirmed:
 - Fully offline, no network ever, no accounts.
 - 10-digit PIN; the PIN pad shuffles; the app locks aggressively.
-- Transfers are encrypted end to end and need the PIN; the source keeps its copy (no data loss).
-- Same file formats and interop across Android, Windows and Linux; old phones keep working.
+- Transfers are encrypted end to end and need the PIN (and the code); the source keeps its copy.
+- Same file formats and interop across Android, Windows and Linux; old phones keep working with
+  code-less transfer files.
 - Deterministic, reproducible desktop builds; pinned, hash-checked downloads.
-- Honest documentation of limits (README "Limits", SECURITY.md).
+- Honest documentation of limits (README "Limits", SECURITY.md, this file).
 - Anonymous repository; consistent a.b.c versioning per platform with prefixed commit messages.
 
 Decisions made (please don't re-propose without a new argument):
-- Screen readers don't matter: the page is always hidden from accessibility APIs.
-- Windows Hello second factor: built in 0.6.0, withdrawn in 0.7.0 at the owner's request.
-- Duress PIN = opt-in WIPE, not a decoy vault.
+- Screen readers don't matter: the page is hidden from accessibility APIs on all three platforms.
+- Windows Hello second factor: built in 0.6.0, withdrawn in 0.7.0 at the owner's request. Biometric
+  binding on Android is the same kind of second factor and was not added.
+- Duress PIN = opt-in WIPE, not a decoy vault; on all three platforms since Android 1.6.0.
 - No wipe-after-N-wrong-PINs (malware typing wrong PINs could erase the notes).
 - PCs without TPM: banner + heavier Argon2id + automatic upgrade with backup; no DPAPI, no
   passphrase mode.
 - Skipped on purpose: secure desktop for PIN entry, TPM anti-phishing phrase, self-verifying
   signature, panic hotkey, Bluetooth proximity lock (Win+L / Dynamic Lock cover it), encrypted
-  exports by default.
+  exports by default, an in-app updater (update.ps1 instead).
+- Transfer code: optional per transfer, on by default.
 - Android keeps package id app.privatenotes; the "Private Notes transfer" file-name token and the
   .docx author "Private Notes" stay for compatibility (a Windows test enforces export parity).
 - Linux was accepted as "build only for now", PIN-only, until the owner tests it.
@@ -407,59 +471,112 @@ Decisions made (please don't re-propose without a new argument):
 
 
 -----------------------------------------------------------------------------------------------
-11. TESTING STATUS
+11. EARLIER REVIEWS: WHAT WAS DONE, WHAT WAS REJECTED
+-----------------------------------------------------------------------------------------------
+Three outside reviews were checked against the code on 20 December 2026 (review1.txt holds two of
+them). Every claim was verified before acting; one probe also found F40.
+
+Done:
+- .pnt offline guessing -> one-time transfer code (kdfType 3) + heavier Argon2id for code-less files.
+- Thread handles unwatched and threads unshielded (F40). --approve PIN prompt with a full handle (F41).
+- Linux clean start: block-list -> allow-list, forced GTK input method, system-only GStreamer,
+  no implicit Vulkan layers, RLIMIT_CORE 0.
+- Android: accessibility/autofill/assistant/content-capture hiding, tapjacking filter, sensitive
+  clipboard with clear, log under the PIN and removed by erase, no silent Keystore fallback, 60 s
+  grace, emergency erase PIN, stale header comment.
+- Linux clipboard secret hint and PRIMARY clearing; X11/Wayland and ptrace_scope status lines.
+- Weak-PIN rejection + random PIN on all platforms. Erase PIN checked before the wrong-PIN wait.
+  TPM/Keystore key deleted first on erase. Windows account/UAC/Secure Boot status lines.
+- update.ps1 (instead of an in-app updater). WebView2 crash data deleted on close too. Reminders to
+  delete transfer files left on a phone or stick. Commits with UTC timestamps.
+
+Already handled when checked (no change needed):
+- Script injection via paste/import: paste is plain text; note HTML goes through an allowlist
+  sanitizer that drops attributes, links, SVG and IMG (all three pages).
+- Fresh PIN verification for destructive actions: changePin/setDuress need the current PIN, erase
+  needs "ERASE" typed, export on Windows needs physical input.
+- Android IME learning flag; Linux GLib/GTK interop checklist items (gboolean as int, main-thread
+  marshalling, owned response buffers); usernames in binaries (none found); .pnt parameter caps.
+
+Rejected, with reasons:
+- HMAC-protecting the wrong-PIN counter: on TPM PCs the TPM lockout is the real limit; without a TPM,
+  malware that can edit the counter can copy the vault and guess offline.
+- Biometric/device-credential binding on Android: a second factor, declined on Windows.
+- A --keep-env escape hatch on Linux: reopens what the clean start closes, for no current user.
+- A vault integrity checker: a transfer already reads and verifies every image.
+- Directory fsync after the atomic rename: ext4 already handles replace-by-rename (low value).
+
+Deferred: data-key rotation on PIN change, encrypted backup, "recently deleted", printed recovery
+code, hiding whether an erase PIN is set, Linux media byte ranges, WebKit sandbox (bwrap), Linux
+packaging, golden fixtures/fuzzing/drift-check script, Linux TPM, Android StrongBox /
+setUnlockedDeviceRequired (needs a Keystore key migration).
+
+
+-----------------------------------------------------------------------------------------------
+12. TESTING STATUS
 -----------------------------------------------------------------------------------------------
 Windows - verified:
 - Full self-check suite (Windows\test\run-tests.ps1) passes: Argon2 vs RFC 9106 and vs the Android
-  Java code, .pnt both ways vs Android's Transfer.java, importer/exporter parity with Android,
-  hostile inputs, media metadata stripping, TPM vault lifecycle, activity-log attack replay, file
-  protection, process hardening.
+  Java code, .pnt both ways vs Android's Transfer.java (with and without a transfer code, wrong and
+  missing code refused), importer/exporter parity with Android, hostile inputs, media metadata
+  stripping, TPM vault lifecycle, emergency erase, activity-log attack replay, file protection,
+  process hardening, thread shield.
 - Live checks done during development: PIN setup/unlock (admin and standard user), move/delete
   app, copy mode, Explorer prompt, capture exclusion, keylogger test with physical typing, UI
-  Automation leak measurement, process-shield opens denied, watchdog (admin stand-in), relaunch on
-  lock (0 PIN copies left in memory), environment-variable attack, PDF export, owner confirmed
-  0.8.1 unlocks with their real vault.
-- NOT verified: phone transfer over USB (needs the phone), admin-level attacks incl. page file and
-  hibernation file analysis (need elevation), touch/pen input (needs touch hardware).
+  Automation leak measurement, process-shield and thread-shield probes, watchdog (admin stand-in and
+  a launcher keeping only the thread handle), --approve with a handle-keeping launcher, relaunch on
+  lock, environment-variable attack, PDF export; the owner's real install updated with update.ps1
+  to 0.10.0 and starts with all threads shielded (owner confirmed unlock on 0.8.1).
+- NOT verified: the new 0.9-0.10 screens by eye (weak-PIN message, random PIN, status rows, transfer
+  code checkbox/display/prompt), phone transfer over USB (needs the phone), admin-level attacks incl.
+  page file and hibernation file analysis (need elevation), touch/pen input (needs touch hardware).
 
 Android:
-- Builds and signs on Windows; Argon2 matches RFC 9106; importer parses all samples; the Java code
-  is the reference the Windows and Linux tests compare against. Original Playwright UI tests (Python)
-  exist but can't run on the build PC. NOT installed on a phone since the rename.
+- Builds and signs on Windows; Argon2 matches RFC 9106; importer parses all samples; weak-PIN rule
+  checked on the JVM; the Java code is the reference the desktop tests compare against (including
+  coded transfer files). NOT installed on a phone since the rename (1.4.0-1.7.0): the Keystore, log
+  migration, clipboard, accessibility hiding and erase PIN are untested on a device.
 
 Linux:
-- 27 core self-checks pass (run on Windows): JSON shapes and escaping, AES-GCM, key box, Argon2 vs
-  RFC and Android, .pnt both ways vs Android, importer parity, PIN-only vault lifecycle (wrong PIN,
-  unlock, change PIN, transfer, restore on a second vault, duress wipe). Deterministic build.
-- NOT verified: anything involving GTK/WebKit/gdk-pixbuf/D-Bus/GVfs, file permissions and /proc
-  checks (Linux-only tests skip on Windows).
+- Core self-checks pass (run on Windows): JSON shapes and escaping, AES-GCM, key box, Argon2 vs
+  RFC and Android, .pnt both ways vs Android (with and without a code), importer parity, PIN-only vault
+  lifecycle (wrong PIN, unlock, change PIN, transfer, coded transfer restored on a second vault, duress
+  wipe), start-environment allow-list (14 attack variables force a clean restart, no restart loop).
+  Deterministic build.
+- NOT verified: anything involving GTK/WebKit/gdk-pixbuf/D-Bus/GVfs/clipboard, file permissions and
+  /proc checks (Linux-only tests skip on Windows).
 
 
 -----------------------------------------------------------------------------------------------
-12. HOW TO REVIEW, AND OPEN QUESTIONS
+13. HOW TO REVIEW, AND OPEN QUESTIONS
 -----------------------------------------------------------------------------------------------
 Useful feedback:
 - Concrete defects: a specific file/function, the input or situation that breaks it, and the
   consequence (data loss, secret exposure, lockout, crash). Rank by severity.
-- Crypto and format review: vault and .pnt construction, nonce handling, associated data, KDF
-  choices, upgrade paths. Any change must stay readable by existing vaults and transfer files on all
-  three platforms (format changes need a version bump and migration).
+- Crypto and format review: vault and .pnt construction (including the kdfType 3 transfer code),
+  nonce handling, associated data, KDF choices, upgrade paths. Any change must stay readable by
+  existing vaults and transfer files on all three platforms.
 - Linux first-run risk review of Linux\src\Native.cs and MainWindow.cs (P/Invoke signatures, GTK
-  signal callback signatures, threading, lifetime of GObjects), since it couldn't be run.
+  signal callback signatures, clipboard callbacks, threading, GObject lifetimes), since it couldn't
+  be run.
+- Android review of MainActivity/Vault changes in 1.5.0-1.7.0, since they couldn't be run either.
 - Places where the three copies have drifted in shared logic.
 - Simpler ways to get the same protection (smaller code is preferred), or protections that cost
   usability without real benefit.
 
 Please respect:
 - Offline-only, no new dependencies or network services, no telemetry.
-- The decisions in section 10.
+- The decisions in section 10 and the rejections in section 11.
 - Never suggest committing the Android signing key, real names or emails.
 
-Open questions the owner may want opinions on:
-1. Linux TPM support (tpm2-tss or /dev/tpmrm0 directly) to match Windows' hardware-bound vaults.
-2. Heavier Argon2id for transfer files (phones must still open them in reasonable time and memory).
-3. Android: bind the Keystore key to user authentication or StrongBox where available?
-4. An encrypted backup/restore beyond the one-shot transfer file.
-5. Sharing the core between Windows and Linux (one C# library) vs the current separate copies.
-6. Packaging for Linux (.desktop file, AppImage/Flatpak) without weakening the clean-start checks.
-7. An in-app, PIN-gated updater for Windows that preserves the ACL protection.
+Open questions (the agreed next steps are 1 and 2):
+1. Data-key rotation on PIN change (re-encrypt body, images and log under a new key), for Android and
+   PIN-only vaults.
+2. An encrypted backup that includes videos and sounds (reuse the .pnt record format with a new
+   record kind, heavy KDF since only desktops open it, decrypt-verify after writing).
+3. Linux TPM support (tpm2-tss or /dev/tpmrm0 directly) to match Windows' hardware-bound vaults.
+4. Android: StrongBox and setUnlockedDeviceRequired for the Keystore key (needs a migration).
+5. Sharing the core between Windows and Linux (one C# library) vs the current separate copies, or a
+   drift-check script against an allow-list of expected differences.
+6. Packaging for Linux (.desktop file, install.sh, later a Flatpak without network permission)
+   without weakening the clean-start checks.
