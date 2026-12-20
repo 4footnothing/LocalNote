@@ -128,6 +128,11 @@ namespace LocalNote
         [DllImport(Gtk)] public static extern void gtk_clipboard_set_text(IntPtr cb, [MarshalAs(U8)] string text, int len);
         [DllImport(Gtk)] public static extern IntPtr gtk_clipboard_wait_for_text(IntPtr cb);
         [DllImport(Gtk)] public static extern void gtk_clipboard_clear(IntPtr cb);
+        [StructLayout(LayoutKind.Sequential)] public struct GtkTargetEntry { public IntPtr Target; public uint Flags, Info; }
+        [DllImport(Gtk)] public static extern int gtk_clipboard_set_with_data(IntPtr cb, GtkTargetEntry[] targets, uint n, IntPtr get, IntPtr clear, IntPtr data);
+        [DllImport(Gtk)] public static extern IntPtr gtk_selection_data_get_target(IntPtr sel);
+        [DllImport(Gtk)] public static extern void gtk_selection_data_set(IntPtr sel, IntPtr type, int format, byte* data, int len);
+        [DllImport(Gtk)] public static extern int gtk_selection_data_set_text(IntPtr sel, [MarshalAs(U8)] string text, int len);
         [DllImport(Gtk)] public static extern IntPtr gtk_settings_get_default();
 
         [DllImport(Gtk)] public static extern IntPtr gtk_print_settings_new();

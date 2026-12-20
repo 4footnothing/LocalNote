@@ -339,17 +339,42 @@ namespace LocalNote
 
         // ---------------------------------------------------------------- clipboard
 
-        /// <summary>Text copied in the app is cleared from the clipboard after a minute or when the app locks, if it's still there.</summary>
+        /// <summary>
+        /// Text copied in the app is cleared from the clipboard after a minute or when the app locks, if it's still there. It's
+        /// offered with KDE's x-kde-passwordManagerHint = secret, which Klipper and other clipboard managers honour by leaving it
+        /// out of their history (as on Windows, where it's kept out of clipboard history).
+        /// </summary>
         void CopyText(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
-            gtk_clipboard_set_text(Clipboard(), text, -1);
+            string[] names = { "UTF8_STRING", "text/plain;charset=utf-8", "STRING", "TEXT", "x-kde-passwordManagerHint" };
+            var mem = names.Select(n => Marshal.StringToCoTaskMemUTF8(n)).ToArray();
+            var targets = new GtkTargetEntry[names.Length];
+            for (int i = 0; i < names.Length; i++) targets[i] = new GtkTargetEntry { Target = mem[i], Info = (uint)(i == names.Length - 1 ? 1 : 0) };
+            offered = text;
+            try { gtk_clipboard_set_with_data(Clipboard(), targets, (uint)targets.Length, (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, uint, IntPtr, void>)&OnClipGet, (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, void>)&OnClipClear, IntPtr.Zero); }
+            finally { foreach (var m in mem) Marshal.FreeCoTaskMem(m); } // GTK copies the target list
             copied = text;
             if (clipTimer != 0) g_source_remove(clipTimer);
             clipTimer = g_timeout_add(CLIPBOARD_CLEAR_MS, (IntPtr)(delegate* unmanaged<IntPtr, int>)&OnClipTimer, IntPtr.Zero);
         }
 
         [UnmanagedCallersOnly] static int OnClipTimer(IntPtr _) { W.clipTimer = 0; Safe(W.ClearCopied); return 0; }
+
+        string offered; // what another program gets when it pastes, while we own the clipboard
+        static readonly byte[] Secret = Encoding.ASCII.GetBytes("secret");
+
+        [UnmanagedCallersOnly]
+        static void OnClipGet(IntPtr clipboard, IntPtr selection, uint info, IntPtr data)
+        {
+            Safe(() =>
+            {
+                if (info == 1) { fixed (byte* p = Secret) gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8, p, Secret.Length); }
+                else if (W.offered != null) gtk_selection_data_set_text(selection, W.offered, -1);
+            });
+        }
+
+        [UnmanagedCallersOnly] static void OnClipClear(IntPtr clipboard, IntPtr data) { W.offered = null; } // someone else owns it now
 
         void ClearCopied()
         {
@@ -359,6 +384,12 @@ namespace LocalNote
             if (TakeStr(gtk_clipboard_wait_for_text(cb)) == copied) gtk_clipboard_clear(cb); // never wipe what was copied elsewhere since
             copied = null;
         }
+
+        /// <summary>
+        /// Selecting text in the page publishes it as the PRIMARY selection (middle-click paste) without any copy, and it stays
+        /// there. Dropped when the app hides or closes; only clears it if it's still ours.
+        /// </summary>
+        static void ClearPrimary() { gtk_clipboard_clear(gtk_clipboard_get(gdk_atom_intern("PRIMARY", 0))); }
 
         static IntPtr Clipboard() { return gtk_clipboard_get(gdk_atom_intern("CLIPBOARD", 0)); }
 
@@ -505,6 +536,7 @@ namespace LocalNote
             if (hiddenSent) return;
             hiddenSent = true;
             ClearCopied();
+            ClearPrimary();
             Notify("__appHidden");
             if (safetyTimer != 0) g_source_remove(safetyTimer);
             safetyTimer = g_timeout_add(SAFETY_LOCK_MS, (IntPtr)(delegate* unmanaged<IntPtr, int>)&OnSafetyLock, IntPtr.Zero); // drop the key a few seconds later regardless
@@ -596,6 +628,7 @@ namespace LocalNote
                 var w = W;
                 w.closedView = true;
                 w.ClearCopied();
+                ClearPrimary();
                 var drained = new System.Threading.ManualResetEventSlim(false);
                 w.vault.Post(() => drained.Set());
                 w.vault.LockAsync();

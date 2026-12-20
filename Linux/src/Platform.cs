@@ -75,7 +75,21 @@ namespace LocalNote
     {
         public static Dictionary<string, object> Status()
         {
-            return new Dictionary<string, object> { { "disk", Disk(AppGuard.DataDir) }, { "swap", Swap() } };
+            return new Dictionary<string, object> { { "disk", Disk(AppGuard.DataDir) }, { "swap", Swap() }, { "session", Session() }, { "ptrace", Ptrace() } };
+        }
+
+        /// <summary>"wayland" (apps can't read each other's keys or screen), "x11" (any app can) or "unknown".</summary>
+        internal static string Session()
+        {
+            string t = Environment.GetEnvironmentVariable("XDG_SESSION_TYPE");
+            if (t == "wayland" || t == "x11") return t;
+            return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) ? "wayland" : !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ? "x11" : "unknown";
+        }
+
+        /// <summary>Yama's ptrace_scope: 0 = any program of yours may attach to another (incl. WebKit's processes, which hold the page), 1+ = only parents/admins; "none" if Yama is off.</summary>
+        internal static string Ptrace()
+        {
+            try { return File.ReadAllText("/proc/sys/kernel/yama/ptrace_scope").Trim(); } catch { return "none"; }
         }
 
         /// <summary>"on", "off" or "unknown" for the drive holding the notes: LUKS (dm-crypt, also under LVM) or an ecryptfs/fscrypt home.</summary>

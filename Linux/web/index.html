@@ -910,10 +910,11 @@ function startChangePin() {
 function chooseTransferFile() {
   sheet([
     { icon: 'usb', label: 'Find it on a connected phone', onClick: findOnPhone },
-    { icon: 'download', label: 'Choose the .pnt file', onClick: () => { try { Bridge.pickTransfer(); } catch (e) { toast("Couldn't open your files"); } } }
+    { icon: 'download', label: 'Choose the .pnt file', onClick: () => { S.pntFromPhone = false; try { Bridge.pickTransfer(); } catch (e) { toast("Couldn't open your files"); } } }
   ], { title: 'Restore from another device' });
 }
 async function findOnPhone() {
+  S.pntFromPhone = true; // this copies it: the phone keeps its own copy
   toast('Looking in the phone’s Download folder…', { ms: 60000 });
   const r = await api('findOnPhone');
   $$('.toast').forEach(t => t.remove());
@@ -942,7 +943,8 @@ window.__transferPicked = json => {
         S.theme = Bridge.getTheme() || S.theme; applyTheme();
         openVault(data || {});
         dialog({ title: 'Welcome back', message: 'Your notes' + (res.images ? ' and ' + res.images + (res.images === 1 ? ' image' : ' images') : '') + ' were restored from ' + res.from + '. ' +
-          (res.deleted ? 'The transfer file was deleted.' : 'Please delete the transfer file: it is no longer needed.'), confirm: 'OK', cancel: null });
+          (res.deleted ? 'The transfer file was deleted.' : 'Please delete the transfer file: it is no longer needed.') +
+          (S.pntFromPhone ? ' It’s still in the phone’s Download folder too: delete it there, because anyone who gets a copy can try to guess your PIN.' : ''), confirm: 'OK', cancel: null });
         return;
       }
       if (res.error === 'wrong_pin') return { error: 'Incorrect PIN. Use the PIN from your other device.' };
@@ -2705,6 +2707,13 @@ function renderPc(pc) {
   const g = $('#pcGroup'); g.textContent = '';
   const row = (ic, t, d, v) => g.append(h('div', { class: 'set-row' }, icon(ic), h('div', { class: 'set-main' }, h('div', { class: 'set-t', text: t }), h('div', { class: 'set-d', text: d })), h('span', { class: 'set-v', text: v })));
   const dk = pc.disk, sw = pc.swap;
+  if (pc.session === 'wayland' || pc.session === 'x11')
+    row('lock', 'Desktop session', pc.session === 'wayland' ? 'Wayland: other apps can’t read your keystrokes or capture this window.'
+      : 'X11: any app on the desktop can read your keystrokes and capture this window, and LocalNote can’t stop it. Choose a Wayland session at the login screen if your desktop offers one.',
+      pc.session === 'wayland' ? 'Wayland' : 'X11');
+  if (pc.ptrace)
+    row('shield', 'Process inspection (ptrace)', pc.ptrace === '0' || pc.ptrace === 'none' ? 'Any program of yours may inspect another, including WebKit’s processes, which hold the open page (LocalNote’s own process is protected). An administrator can restrict it: kernel.yama.ptrace_scope = 1.'
+      : 'Only a program’s parent or an administrator may inspect it.', pc.ptrace === '0' || pc.ptrace === 'none' ? 'Open' : 'Restricted');
   row('shield', 'Disk encryption (LUKS)',
     dk === 'on' ? 'The drive holding your notes is encrypted, so a stolen or lost computer shows nothing.'
     : dk === 'off' ? 'Not encrypted. The notes themselves are, but anything Linux swaps out of memory while they’re open is readable on the disk. Encrypting the disk means reinstalling with “Encrypt the disk” chosen.'
