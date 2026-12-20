@@ -1,0 +1,220 @@
+// Self-checks for the Linux version's core (crypto, JSON, vault, transfer, importer). They run on Windows too, which is how
+// they're run here: the GTK window and the Linux-only checks (permissions, /proc) are skipped there. Run via test/run-tests.ps1.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using LocalNote;
+using AesGcm = LocalNote.AesGcm;
+
+static class Tests
+{
+    static int fails, seq;
+    static string java, work;
+
+    static void Check(bool ok, string what) { Console.WriteLine((ok ? "PASS " : "FAIL ") + what); if (!ok) fails++; }
+    static byte[] Unhex(string s) { return Convert.FromHexString(s); }
+    static string Sha(byte[] b) { return Rand.Hex(SHA256.HashData(b)).Substring(0, 16); }
+
+    static string Java(params string[] args)
+    {
+        var psi = new ProcessStartInfo("java") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, CreateNoWindow = true };
+        foreach (var a in new[] { "-cp", Path.Combine(java, "classes") + Path.PathSeparator + Path.Combine(java, "json.jar"), "app.privatenotes.Interop" }.Concat(args)) psi.ArgumentList.Add(a);
+        psi.Environment["JAVA_TOOL_OPTIONS"] = "-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8";
+        using (var p = Process.Start(psi)) { p.ErrorDataReceived += (s, e) => { }; p.BeginErrorReadLine(); string o = p.StandardOutput.ReadToEnd(); p.WaitForExit(); return o.Replace("\r\n", "\n").TrimEnd('\n'); }
+    }
+
+    static int Main(string[] a)
+    {
+        java = a[0];
+        string samples = a[1];
+        work = Path.Combine(Path.GetTempPath(), "ln-linux-test-" + Rand.Hex(Rand.Bytes(4)));
+        Directory.CreateDirectory(work);
+        try
+        {
+            JsonShapes();
+            Crypto();
+            Argon();
+            TransferInterop();
+            ImporterParity(samples);
+            VaultLifecycle();
+            LinuxOnly();
+        }
+        catch (Exception e) { Console.WriteLine("FAIL crashed: " + e); fails++; }
+        finally { try { Directory.Delete(work, true); } catch { } }
+        Console.WriteLine(fails == 0 ? "ALL PASSED" : fails + " FAILED");
+        return fails;
+    }
+
+    static void JsonShapes()
+    {
+        var o = Json.Obj("{\"a\":1,\"b\":12345678901,\"c\":1.5,\"d\":[true,null,\"x\"],\"e\":{\"f\":\"é ✓\"}}");
+        Check(o["a"] is int && o["b"] is long && o["c"] is double && o["d"] is object[] && Json.O(o, "e") != null, "JSON: objects, arrays and numbers come back in the shapes the vault code expects");
+        string w = Json.Write(new Dictionary<string, object> { { "s", "<script>\u2028\"\\\n" }, { "n", 5 }, { "l", new List<object> { 1L, false } }, { "z", null } });
+        Check(w == "{\"s\":\"\\u003cscript\\u003e\\u2028\\\"\\\\\\n\",\"n\":5,\"l\":[1,false],\"z\":null}", "JSON: written safely for a <script> (" + w + ")");
+        Check(Json.Write(Json.Parse(w)) == w, "JSON: round trip");
+    }
+
+    static void Crypto()
+    {
+        byte[] key = Rand.Bytes(32), iv = Rand.Bytes(12), aad = Encoding.ASCII.GetBytes("PNV1"), plain = Encoding.UTF8.GetBytes("secret ✓");
+        byte[] ct = AesGcm.Encrypt(key, iv, aad, plain);
+        Check(ct.Length == plain.Length + 16 && Encoding.UTF8.GetString(AesGcm.Decrypt(key, iv, aad, ct)) == "secret ✓", "AES-256-GCM: ciphertext || tag, decrypts back");
+        ct[3] ^= 1;
+        bool caught = false;
+        try { AesGcm.Decrypt(key, iv, aad, ct); } catch (AesGcm.TagMismatch) { caught = true; }
+        Check(caught, "AES-256-GCM: a changed byte is refused");
+        using (var box = new KeyBox(key)) Check(box.Use(k => Bytes.Equal(k, key)), "KeyBox: holds the key and hands it out");
+    }
+
+    static void Argon()
+    {
+        var tag = Argon2.Hash(Enumerable.Repeat((byte)1, 32).ToArray(), Enumerable.Repeat((byte)2, 16).ToArray(),
+            Enumerable.Repeat((byte)3, 8).ToArray(), Enumerable.Repeat((byte)4, 12).ToArray(), 3, 32, 4, 32);
+        Check(Rand.Hex(tag) == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659", "Argon2id matches the RFC 9106 test vector");
+        string pw = Rand.Hex(Encoding.UTF8.GetBytes("0123456789")), salt = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        Check(Rand.Hex(Argon2.Hash(Unhex(pw), Unhex(salt), 3, 65536, 4, 32)) == Java("argon", pw, salt, "3", "65536", "4"), "Argon2id (64 MiB, t=3, p=4) matches the Android code");
+    }
+
+    sealed class Sink : Transfer.ISink
+    {
+        public string M, D, L; public readonly List<string> Img = new List<string>();
+        public void Meta(string j) { M = j; } public void Data(string j) { D = j; } public void Log(string j) { L = j; }
+        public void Image(string id, byte[] b) { Img.Add(id + " " + b.Length + " " + Sha(b)); }
+    }
+
+    static void TransferInterop()
+    {
+        string fromAndroid = Path.Combine(work, "android.pnt");
+        Java("writepnt", fromAndroid, "2468013579");
+        var s = new Sink();
+        using (var f = File.OpenRead(fromAndroid)) Transfer.Read(f, "2468013579", s);
+        Check(s.D != null && s.D.Contains("From Android ✓") && s.Img.Count == 2 && s.Img[1].StartsWith("ffeeddccbbaa9988 3145851 "), "Android → Linux: notes and both images (one spanning several chunks) read");
+        bool wrong = false;
+        try { using (var f = File.OpenRead(fromAndroid)) Transfer.Read(f, "1111111111", new Sink()); } catch (Transfer.WrongPin) { wrong = true; }
+        Check(wrong, "Android → Linux: a wrong PIN is reported as a wrong PIN");
+
+        string fromLinux = Path.Combine(work, "linux.pnt");
+        var big = new byte[2 * 1024 * 1024 + 5]; new Random(3).NextBytes(big);
+        var imgs = new Dictionary<string, byte[]> { { "0123456789abcdef", Encoding.UTF8.GetBytes("png-ish") }, { "fedcba9876543210", big } };
+        using (var f = File.Create(fromLinux))
+            Transfer.Write(f, "1357924680", Vault.ARGON, "{\"device\":\"box · Ubuntu\"}", "{\"v\":1,\"notes\":[{\"title\":\"From Linux ✓\"}]}", "[]", imgs.Keys.ToList(), id => imgs[id]);
+        string got = Java("readpnt", fromLinux, "1357924680");
+        Check(got.Contains("From Linux ✓") && got.Contains("image fedcba9876543210 2097157 " + Sha(big)) && got.Contains("read ok"), "Linux → Android: the Android code reads a Linux-made transfer file, images intact");
+        Check(Java("readpnt", fromLinux, "0000000000") == "wrong pin", "Linux → Android: the Android code rejects a wrong PIN");
+    }
+
+    static Dictionary<string, string> Sections(string text)
+    {
+        var d = new Dictionary<string, string>(); string key = null; var sb = new StringBuilder();
+        foreach (var line in text.Split('\n'))
+        {
+            if (line.StartsWith("== ")) { if (key != null) d[key] = sb.ToString().Trim(); key = line.Substring(3); sb.Clear(); }
+            else sb.AppendLine(line);
+        }
+        if (key != null) d[key] = sb.ToString().Trim();
+        return d;
+    }
+
+    static string Canon(string json)
+    {
+        var o = Json.Obj(json); // notes from a zip may come in a different order (Java uses a HashMap): compare them sorted
+        var notes = ((object[])o["notes"]).Select(Json.Write).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var skipped = ((object[])o["skipped"]).Select(x => (string)x).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        return string.Join("|", notes) + "#" + string.Join("|", skipped);
+    }
+
+    static void ImporterParity(string samples)
+    {
+        var expected = Sections(Java("import", samples));
+        var files = new DirectoryInfo(samples).GetFiles().OrderBy(f => f.Name, StringComparer.Ordinal).ToList();
+        int same = 0;
+        foreach (var f in files)
+        {
+            var r = new Importer.Result();
+            Importer.ParseFile(f.Name, File.ReadAllBytes(f.FullName), r);
+            if (expected.ContainsKey(f.Name) && Canon(expected[f.Name]) == Canon(r.ToJson())) same++;
+            else Console.WriteLine("   differs: " + f.Name + "\n   java: " + (expected.ContainsKey(f.Name) ? expected[f.Name] : "?") + "\n   c#:   " + r.ToJson());
+        }
+        Check(same == files.Count, "Importer gives the same notes as the Android app for all " + files.Count + " sample files");
+    }
+
+    sealed class FakeHost : IHost
+    {
+        public readonly Dictionary<string, string> Results = new Dictionary<string, string>();
+        public readonly List<string> Events = new List<string>();
+        readonly AutoResetEvent signal = new AutoResetEvent(false);
+        public void Notify(string fn, params object[] args)
+        {
+            lock (this) { if (fn == "__resolve") Results[(string)args[0]] = (string)args[1]; else Events.Add(fn + " " + string.Join(" ", args.Select(x => Convert.ToString(x)))); }
+            signal.Set();
+        }
+        public string Wait(string id) { for (int i = 0; i < 1200; i++) { lock (this) if (Results.ContainsKey(id)) return Results[id]; signal.WaitOne(100); } return null; }
+        public void SaveFile(string n, string m) { } public void PrintHtml(string t, string h) { } public void PickTransferFolder() { }
+        public void SetTransferMode(bool on) { } public void ThemeChanged(string p) { } public void MoveApp() { } public void DeleteApp() { }
+        public void FileOpApproved() { } public void Unlocked() { lock (this) Events.Add("unlocked"); } public void Relocked() { }
+    }
+
+    static Dictionary<string, object> Call(Vault v, FakeHost h, string method, string arg = "")
+    {
+        string id = "t" + (++seq);
+        v.Call(id, method, arg);
+        return Json.Obj(h.Wait(id));
+    }
+
+    static void VaultLifecycle()
+    {
+        string dir = Path.Combine(work, "data"), cache = Path.Combine(work, "cache");
+        var h = new FakeHost();
+        var v = new Vault(h, dir, cache);
+        string pin = "1234567890", vf = Path.Combine(dir, "vault.bin");
+        var st = Call(v, h, "status");
+        Check(!Json.Bool(st, "setup") && st.ContainsKey("tpm") && !Json.Bool(st, "tpm"), "Vault: starts empty and reports no TPM (the page shows Reduced protection)");
+        Check(Json.Bool(Call(v, h, "setup", "{\"pin\":\"" + pin + "\",\"data\":\"{\\\"v\\\":1,\\\"notes\\\":[]}\"}"), "ok"), "Vault: PIN created");
+        byte[] raw = File.ReadAllBytes(vf);
+        Check(raw[5] == Vault.MODE_PIN_ONLY && Bytes.GetInt(raw, 12) == 512 * 1024 && Bytes.GetInt(raw, 8) == 4, "Vault: PIN-only with the heavier Argon2id (512 MiB, t=4)");
+        Check(!Encoding.Latin1.GetString(raw).Contains("notes"), "Vault: nothing readable in the file");
+        Call(v, h, "lock");
+        var bad = Call(v, h, "unlock", "0000000000");
+        Check(Json.Str(bad, "error") == "wrong_pin" && Json.Int(bad, "left", -1) == 4, "Vault: wrong PIN refused and counted (4 tries left)");
+        var good = Call(v, h, "unlock", pin);
+        Check(Json.Bool(good, "ok") && Json.Str(good, "data") == "{\"v\":1,\"notes\":[]}" && Json.Int(good, "wrongSince", 0) == 1, "Vault: right PIN opens it and reports the wrong PIN since last time");
+        Call(v, h, "save", "{\"v\":1,\"notes\":[{\"title\":\"secret ✓\"}]}");
+        Call(v, h, "lock");
+        Check(Json.Str(Call(v, h, "unlock", pin), "data", "").Contains("secret ✓"), "Vault: saved notes survive lock/unlock");
+        Check(Json.Str(Call(v, h, "getLog"), "log", "").Contains("Wrong PIN entered"), "Vault: the wrong PIN logged while locked is in the activity log");
+
+        Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"9876543210\"}"), "ok"), "Vault: PIN changed");
+        pin = "9876543210";
+        var prep = Call(v, h, "prepareTransfer", pin);
+        string pnt = Path.Combine(cache, "transfer", "transfer.pnt");
+        Check(Json.Bool(prep, "ok") && Java("readpnt", pnt, pin).Contains("secret ✓"), "Linux → Android: the Android code opens this vault's transfer file with the PIN");
+
+        // Restore it into a second, empty vault (another computer).
+        string dir2 = Path.Combine(work, "data2");
+        var h2 = new FakeHost();
+        var v2 = new Vault(h2, dir2, Path.Combine(work, "cache2"));
+        var r = v2.RestoreFrom(File.OpenRead(pnt), pin);
+        Check(r.IsOk && Json.Str(Call(v2, h2, "unlock", pin), "data", "").Contains("secret ✓"), "Transfer: restored on another computer, opens with the same PIN");
+        Check(File.Exists(vf), "Transfer: the notes stay on the first computer too");
+
+        Check(Json.Bool(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"1112223334\"}"), "ok"), "Vault: emergency erase PIN set");
+        Call(v, h, "lock");
+        Check(Json.Str(Call(v, h, "unlock", "1112223334"), "error") == "reset" && !File.Exists(vf), "Vault: the emergency erase PIN erases everything");
+    }
+
+    static void LinuxOnly()
+    {
+        if (!OperatingSystem.IsLinux()) { Console.WriteLine("SKIP permissions, disk and swap checks: Linux only"); return; }
+        string d = Path.Combine(work, "perm"), f = Path.Combine(d, "x");
+        Directory.CreateDirectory(d); File.WriteAllText(f, "x");
+        AppGuard.ProtectDir(d); AppGuard.ProtectFile(f);
+        Check(File.GetUnixFileMode(d) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute) && File.GetUnixFileMode(f) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "Files: folders 0700, files 0600");
+        var pc = PcCheck.Status();
+        Check(new[] { "on", "off", "unknown" }.Contains((string)pc["disk"]) && new[] { "none", "safe", "plain", "unknown" }.Contains((string)pc["swap"]), "PC check: disk " + pc["disk"] + ", swap " + pc["swap"]);
+    }
+}

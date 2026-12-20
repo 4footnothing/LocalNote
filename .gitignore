@@ -9,3 +9,5 @@ __pycache__/
 /LocalNote/
 /prompt*.txt
 /PrivateNotes-source.zip
+bin/
+obj/
