@@ -101,11 +101,11 @@ static class Tests
 
         string fromLinux = Path.Combine(work, "linux.pnt");
         var big = new byte[2 * 1024 * 1024 + 5]; new Random(3).NextBytes(big);
-        var imgs = new Dictionary<string, byte[]> { { "0123456789abcdef", Encoding.UTF8.GetBytes("png-ish") }, { "fedcba9876543210", big } };
+        var imgs = new Dictionary<string, byte[]> { { "0123456789abcdef", Encoding.UTF8.GetBytes("png-ish") }, { "fedcba7305918264", big } };
         using (var f = File.Create(fromLinux))
             Transfer.Write(f, "1357924680", Vault.ARGON, "{\"device\":\"box · Ubuntu\"}", "{\"v\":1,\"notes\":[{\"title\":\"From Linux ✓\"}]}", "[]", imgs.Keys.ToList(), id => imgs[id]);
         string got = Java("readpnt", fromLinux, "1357924680");
-        Check(got.Contains("From Linux ✓") && got.Contains("image fedcba9876543210 2097157 " + Sha(big)) && got.Contains("read ok"), "Linux → Android: the Android code reads a Linux-made transfer file, images intact");
+        Check(got.Contains("From Linux ✓") && got.Contains("image fedcba7305918264 2097157 " + Sha(big)) && got.Contains("read ok"), "Linux → Android: the Android code reads a Linux-made transfer file, images intact");
         Check(Java("readpnt", fromLinux, "0000000000") == "wrong pin", "Linux → Android: the Android code rejects a wrong PIN");
     }
 
@@ -172,7 +172,7 @@ static class Tests
         string dir = Path.Combine(work, "data"), cache = Path.Combine(work, "cache");
         var h = new FakeHost();
         var v = new Vault(h, dir, cache);
-        string pin = "1234567890", vf = Path.Combine(dir, "vault.bin");
+        string pin = "4829103756", vf = Path.Combine(dir, "vault.bin");
         var st = Call(v, h, "status");
         Check(!Json.Bool(st, "setup") && st.ContainsKey("tpm") && !Json.Bool(st, "tpm"), "Vault: starts empty and reports no TPM (the page shows Reduced protection)");
         Check(Json.Bool(Call(v, h, "setup", "{\"pin\":\"" + pin + "\",\"data\":\"{\\\"v\\\":1,\\\"notes\\\":[]}\"}"), "ok"), "Vault: PIN created");
@@ -189,8 +189,8 @@ static class Tests
         Check(Json.Str(Call(v, h, "unlock", pin), "data", "").Contains("secret ✓"), "Vault: saved notes survive lock/unlock");
         Check(Json.Str(Call(v, h, "getLog"), "log", "").Contains("Wrong PIN entered"), "Vault: the wrong PIN logged while locked is in the activity log");
 
-        Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"9876543210\"}"), "ok"), "Vault: PIN changed");
-        pin = "9876543210";
+        Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"7305918264\"}"), "ok"), "Vault: PIN changed");
+        pin = "7305918264";
         var prep = Call(v, h, "prepareTransfer", pin);
         string pnt = Path.Combine(cache, "transfer", "transfer.pnt");
         Check(Json.Bool(prep, "ok") && Java("readpnt", pnt, pin).Contains("secret ✓"), "Linux → Android: the Android code opens this vault's transfer file with the PIN");

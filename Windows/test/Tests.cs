@@ -1,4 +1,4 @@
-// Self-checks for the Windows port. Run via test\run-tests.ps1 (needs Java + the Android sources for the interop part).
+﻿// Self-checks for the Windows port. Run via test\run-tests.ps1 (needs Java + the Android sources for the interop part).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -131,12 +131,12 @@ static class Tests
 
         string fromWindows = Path.Combine(work, "windows.pnt");
         var big = new byte[2 * 1024 * 1024 + 5]; new Random(3).NextBytes(big);
-        var imgs = new Dictionary<string, byte[]> { { "0123456789abcdef", Encoding.UTF8.GetBytes("png-ish") }, { "fedcba9876543210", big } };
+        var imgs = new Dictionary<string, byte[]> { { "0123456789abcdef", Encoding.UTF8.GetBytes("png-ish") }, { "fedcba7305918264", big } };
         using (var f = File.Create(fromWindows))
             Transfer.Write(f, "1357924680", Vault.ARGON, "{\"device\":\"PC · Windows 10\",\"theme\":\"light\"}", "{\"v\":1,\"notes\":[{\"title\":\"From Windows ✓\"}]}", "[]", imgs.Keys.ToList(), id => imgs[id]);
         string got = Java("readpnt", fromWindows, "1357924680");
         Check(got.Contains("data {\"v\":1,\"notes\":[{\"title\":\"From Windows ✓\"}]}") && got.Contains("read ok"), "Windows → Android: the Android code reads a Windows-made transfer file");
-        Check(got.Contains("image fedcba9876543210 2097157 " + Sha(big)) && got.Contains("image 0123456789abcdef 7 "), "Windows → Android: images arrive intact");
+        Check(got.Contains("image fedcba7305918264 2097157 " + Sha(big)) && got.Contains("image 0123456789abcdef 7 "), "Windows → Android: images arrive intact");
         Check(Java("readpnt", fromWindows, "0000000000") == "wrong pin", "Windows → Android: the Android code rejects a wrong PIN");
     }
 
@@ -341,7 +341,7 @@ static class Tests
         string dir = Path.Combine(work, "data"), cache = Path.Combine(work, "cache");
         var h = new FakeHost();
         var v = new Vault(h, dir, cache);
-        string pin = "1234567890", vf = Path.Combine(dir, "vault.bin");
+        string pin = "4829103756", vf = Path.Combine(dir, "vault.bin");
         Check(!Json.Bool(Call(v, h, "status"), "setup"), "Vault: starts empty");
         Check(Json.Bool(Call(v, h, "setup", "{\"pin\":\"" + pin + "\",\"data\":\"{\\\"v\\\":1,\\\"notes\\\":[]}\"}"), "ok"), "Vault: PIN created");
         string key1 = TpmKeyOf(vf);
@@ -384,10 +384,10 @@ static class Tests
             Check(!Json.Bool(Call(v, h, "getImage", mids[0]), "ok") && v.ReadMediaAsync(imgId).Result == null, "Vault: a clip can't be read as a picture or a picture as a clip");
         }
 
-        Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"9876543210\"}"), "ok"), "Vault: PIN changed");
+        Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"7305918264\"}"), "ok"), "Vault: PIN changed");
         string key2 = TpmKeyOf(vf);
         Check(key2 != key1 && !TpmKeyExists(key1) && TpmKeyExists(key2), "Vault: changing the PIN makes a new TPM key and deletes the old one");
-        pin = "9876543210";
+        pin = "7305918264";
 
         var prep = Call(v, h, "prepareTransfer", pin);
         Check(Json.Bool(prep, "ok") && Json.Int(prep, "images", 0) == 1 && Json.Int(prep, "media", 0) == 2, "Vault: transfer file prepared (the picture goes, the 2 clips stay: the phone app shows pictures only)");
@@ -465,8 +465,8 @@ static class Tests
         string pin = "1357924680";
         Check(Json.Bool(Call(v, h, "setup", SetupArg(pin)), "ok"), "Duress: vault created");
         Check(Json.Str(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"1357924611\"}"), "error") == "too_close", "Duress: refused when 2 digits or fewer away from the real PIN (a typo mustn't erase)");
-        Check(Json.Bool(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"5550001111\"}"), "ok") && File.Exists(df) && Json.Bool(Call(v, h, "info"), "duress"), "Duress: emergency erase PIN set");
-        Check(!Has(File.ReadAllBytes(df), "5550001111"), "Duress: the emergency PIN isn't stored readable");
+        Check(Json.Bool(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"5550001234\"}"), "ok") && File.Exists(df) && Json.Bool(Call(v, h, "info"), "duress"), "Duress: emergency erase PIN set");
+        Check(!Has(File.ReadAllBytes(df), "5550001234"), "Duress: the emergency PIN isn't stored readable");
         Call(v, h, "lock");
         var u1 = Call(v, h, "unlock", pin);
         Check(Json.Bool(u1, "ok") && Json.Str(u1, "data").Contains("kept ✓") && File.Exists(vf), "Duress: the real PIN still opens the notes");
@@ -478,10 +478,10 @@ static class Tests
         var cp = Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"2468097531\"}");
         Check(Json.Bool(cp, "ok") && Json.Bool(cp, "duressOff") && !File.Exists(df), "Duress: changing the PIN turns the emergency PIN off (it could now be a typo away)");
         pin = "2468097531";
-        Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"5550001111\"}");
+        Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"5550001234\"}");
         string tpmKey = TpmKeyOf(vf);
         Call(v, h, "lock");
-        var wiped = Call(v, h, "unlock", "5550001111");
+        var wiped = Call(v, h, "unlock", "5550001234");
         Check(Json.Str(wiped, "error") == "reset" && !File.Exists(vf) && !File.Exists(df) && !TpmKeyExists(tpmKey), "Duress: the emergency PIN erases the vault, its TPM key and itself");
         Check(!Json.Bool(Call(v, h, "status"), "setup") && !File.Exists(Path.Combine(dir, "logmain.bin")) && !File.Exists(Path.Combine(dir, "log.bin")), "Duress: the app is back to first-run, with no log entry saying why");
 

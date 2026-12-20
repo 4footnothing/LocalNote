@@ -201,6 +201,7 @@ namespace LocalNote
                         var a = Json.Obj(arg);
                         string pin = Json.Str(a, "pin");
                         if (!ValidNewPin(pin)) return JObj.Err("bad_pin");
+                        if (WeakPin(pin)) return JObj.Err("weak_pin");
                         if (File.Exists(file)) return JObj.Err("exists");
                         Create(pin, Encoding.UTF8.GetBytes(Json.Str(a, "data", "")), null, "PIN created");
                         return JObj.Ok();
@@ -415,11 +416,11 @@ namespace LocalNote
         {
             if (!ValidPin(pin)) return JObj.Err("bad_pin");
             if (!File.Exists(file)) return JObj.Err("no_vault");
-            long wait = WaitSeconds();
-            if (wait > 0) return JObj.Err("locked_out").Put("wait", wait);
             Parsed p = Parse(File.ReadAllBytes(file));
             if (pin.Length != p.Kdf.PinLength) return JObj.Err("bad_pin");
-            if (IsDuress(pin)) { DuressWipe(); return JObj.Err("reset"); } // checked first, so it never reaches the TPM
+            if (IsDuress(pin)) { DuressWipe(); return JObj.Err("reset"); } // checked first, so it never reaches the TPM, and even during a wrong-PIN wait (someone may have run one up first)
+            long wait = WaitSeconds();
+            if (wait > 0) return JObj.Err("locked_out").Put("wait", wait);
             byte[] key, plain;
             try { key = Open(pin, p); }
             catch (WrongPinException) { return Failure(); }
@@ -511,6 +512,7 @@ namespace LocalNote
         {
             if (box == null) return JObj.Err("locked");
             if (!ValidNewPin(duress) || pin == null) return JObj.Err("bad_pin");
+            if (WeakPin(duress)) return JObj.Err("weak_pin");
             var v = Verify(pin);
             if (!v.IsOk) return v;
             int diff = 0;
@@ -562,6 +564,7 @@ namespace LocalNote
         {
             if (box == null) return JObj.Err("locked");
             if (!ValidPin(oldPin) || !ValidNewPin(newPin)) return JObj.Err("bad_pin");
+            if (WeakPin(newPin)) return JObj.Err("weak_pin");
             var v = Verify(oldPin);
             if (!v.IsOk) return v;
             bool duressOff = Rewrap(newPin, true);
@@ -573,6 +576,7 @@ namespace LocalNote
         {
             if (box == null) return JObj.Err("locked");
             if (!ValidNewPin(newPin)) return JObj.Err("bad_pin");
+            if (WeakPin(newPin)) return JObj.Err("weak_pin");
             Parsed p = Parse(File.ReadAllBytes(file));
             if (!p.Kdf.Legacy) return JObj.Err("not_needed");
             Rewrap(newPin, true);
@@ -1162,5 +1166,19 @@ namespace LocalNote
 
         /// <summary>New PINs must be exactly 10 digits.</summary>
         static bool ValidNewPin(string pin) { return pin != null && Regex.IsMatch(pin, "^[0-9]{" + PIN_LENGTH + "}\\z"); }
+
+        /// <summary>
+        /// Easy-to-guess new PINs: 3 or fewer different digits, a block of up to 5 digits repeated (1212121212, 1234512345), or
+        /// the same step all along (0123456789, 9876543210, 1357913579). Guessers try these first, whatever the 10^10 PINs. Existing
+        /// PINs keep working; only new ones (setup, change, upgrade, emergency erase) are checked.
+        /// </summary>
+        public static bool WeakPin(string pin)
+        {
+            if (pin.Distinct().Count() <= 3) return true;
+            for (int p = 1; p <= 5; p++) { bool rep = true; for (int i = p; i < pin.Length && rep; i++) rep = pin[i] == pin[i - p]; if (rep) return true; }
+            int step = (pin[1] - pin[0] + 10) % 10; bool same = true;
+            for (int i = 2; i < pin.Length && same; i++) same = (pin[i] - pin[i - 1] + 10) % 10 == step;
+            return same;
+        }
     }
 }

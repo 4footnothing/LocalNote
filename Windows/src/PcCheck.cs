@@ -19,15 +19,55 @@ namespace LocalNote
             {
                 { "bitlocker", BitLocker(sys) },
                 { "hiberfil", Exists(Path.Combine(sys, "hiberfil.sys")) },
-                { "pagefileEncrypted", RegInt(@"SYSTEM\CurrentControlSet\Control\FileSystem", "NtfsEncryptPagingFile") == 1 }
+                { "pagefileEncrypted", RegInt(@"SYSTEM\CurrentControlSet\Control\FileSystem", "NtfsEncryptPagingFile") == 1 },
+                { "account", Account() },
+                { "uac", Uac() },
+                { "secureBoot", SecureBoot() }
             };
+        }
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int cls, out int value, int len, out int ret);
+
+        /// <summary>"standard", "admin" (an administrator account, running unelevated as usual) or "elevated" (running as administrator now).</summary>
+        static string Account()
+        {
+            try
+            {
+                using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                {
+                    int type, ret;
+                    if (GetTokenInformation(id.Token, 18 /* TokenElevationType */, out type, 4, out ret))
+                    {
+                        if (type == 2) return "elevated";
+                        if (type == 3) return "admin"; // a filtered token: this account can elevate
+                    }
+                    // TokenElevationTypeDefault: a standard user, or an administrator with UAC off
+                    return new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator) ? "admin" : "standard";
+                }
+            }
+            catch { return "unknown"; }
+        }
+
+        /// <summary>"always" (Always notify), "default", "never" (elevates without asking), "off" (UAC disabled) or "custom".</summary>
+        static string Uac()
+        {
+            const string k = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+            if (RegInt(k, "EnableLUA", 1) == 0) return "off";
+            int c = RegInt(k, "ConsentPromptBehaviorAdmin", 5);
+            return c == 2 ? "always" : c == 5 ? "default" : c == 0 ? "never" : "custom";
+        }
+
+        static string SecureBoot()
+        {
+            int v = RegInt(@"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled", -1);
+            return v == 1 ? "on" : v == 0 ? "off" : "unknown";
         }
 
         static bool Exists(string f) { try { return File.Exists(f); } catch { return false; } }
 
-        static int RegInt(string key, string name)
+        static int RegInt(string key, string name, int def = 0)
         {
-            try { using (var k = Registry.LocalMachine.OpenSubKey(key)) return Convert.ToInt32(k == null ? 0 : k.GetValue(name, 0)); } catch { return 0; }
+            try { using (var k = Registry.LocalMachine.OpenSubKey(key)) return Convert.ToInt32(k == null ? def : k.GetValue(name, def)); } catch { return def; }
         }
 
         /// <summary>"on", "off", "suspended" or "unknown", from the shell's System.Volume.BitLockerProtection (no admin needed).</summary>

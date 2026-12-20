@@ -334,7 +334,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
   </div>
   <div>
     <div class="keypad" id="keypad"></div>
-    <div class="lock-foot"><button class="linkbtn" id="forgot" hidden>Forgot PIN?</button><button class="linkbtn" id="restoreBtn" hidden>Restore from another device</button></div>
+    <div class="lock-foot"><button class="linkbtn" id="forgot" hidden>Forgot PIN?</button><button class="linkbtn" id="restoreBtn" hidden>Restore from another device</button><button class="linkbtn" id="randomPin" hidden>Suggest a random PIN</button></div>
   </div>
 </section>
 
@@ -735,8 +735,7 @@ const Pad = {
     this.value = ''; this.dots(); this.msg(text, true);
     const d = $('#dots'); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake');
   },
-  lockout(secs) {
-    this.disabled = true; $('#lock').classList.add('disabled');
+  lockout(secs) { // the pad stays usable: a PIN typed now isn't checked or counted, but the emergency erase PIN still works
     clearInterval(this.timer);
     const end = Date.now() + secs * 1000;
     const tick = () => {
@@ -751,6 +750,7 @@ const Pad = {
 function lockFoot(kind) {
   $('#forgot').hidden = kind !== 'forgot';
   $('#restoreBtn').hidden = kind !== 'restore';
+  $('#randomPin').hidden = kind !== 'restore' && kind !== 'new'; // on the screens that ask for a new PIN
 }
 
 function authError(r) {
@@ -761,6 +761,7 @@ function authError(r) {
   }
   if (r.error === 'locked_out') { setTimeout(() => Pad.lockout(r.wait), 0); return { error: 'Too many attempts.' }; }
   if (r.error === 'hello_vault') return { error: 'These notes were locked with Windows Hello by LocalNote 0.6.0, which this version doesn\'t support. Open them with 0.6.0, turn off Settings › Windows Hello, then use this version again. Nothing was changed.' };
+  if (r.error === 'weak_pin') return { error: WEAK_PIN };
   if (r.error === 'keystore') return { error: "This computer's security chip (TPM) couldn't open your notes." };
   if (r.error === 'tpm_locked') return { error: "This computer's security chip (TPM) is pausing PIN checks after several wrong PINs (Windows protects against guessing this way). Try again later; it can take a few hours." };
   if (r.error === 'copy') return { error: 'This copy of the app has no notes.' };
@@ -779,6 +780,7 @@ function startSetup() {
     title: 'Create a PIN',
     sub: "Choose " + S.newPinLength + " digits. You'll need them every time you open LocalNote." + noTpmNote(),
     onEnter: first => {
+      if (weakPin(first)) return { error: WEAK_PIN };
       Pad.set({
         title: 'Confirm your PIN', sub: 'Enter the same ' + S.newPinLength + ' digits again.', onCancel: startSetup,
         onEnter: async second => {
@@ -798,6 +800,20 @@ function startSetup() {
 
 /* Windows: a vault without a TPM is only as strong as the PIN against a copy of its files: say so where the PIN is typed. */
 function noTpmNote() { return S.noTpm ? '. Reduced protection: LocalNote for Linux doesn’t use the security chip (TPM) yet, so someone with a copy of the files can try PINs offline.' : ''; }
+/* New PINs that guessers try first: 3 or fewer different digits, a repeated block of up to 5, an even step (same rule as Vault.WeakPin). */
+function weakPin(p) {
+  if (new Set(p).size <= 3) return true;
+  for (let k = 1; k <= 5; k++) { let rep = true; for (let i = k; i < p.length && rep; i++) rep = p[i] === p[i - k]; if (rep) return true; }
+  const st = (p.charCodeAt(1) - p.charCodeAt(0) + 10) % 10;
+  for (let i = 2; i < p.length; i++) if ((p.charCodeAt(i) - p.charCodeAt(i - 1) + 10) % 10 !== st) return false;
+  return true;
+}
+const WEAK_PIN = 'That PIN is easy to guess (a repeat, a sequence or few different digits). Choose another.';
+function suggestPin() {
+  let p; const r = new Uint32Array(1);
+  do { p = ''; while (p.length < S.newPinLength) { crypto.getRandomValues(r); if (r[0] < 4294967290) p += r[0] % 10; } } while (weakPin(p)); // 4294967290 = 10 * 429496729: no modulo bias
+  dialog({ title: 'A random PIN', message: 'Your new PIN could be:\n\n' + p.slice(0, 3) + ' ' + p.slice(3, 6) + ' ' + p.slice(6) + '\n\nLearn it, or write it down and keep it safe, before you enter it. LocalNote can\u2019t show it again or recover it.', confirm: 'OK', cancel: null });
+}
 
 function startUnlock(wait) {
   wipe();
@@ -828,10 +844,12 @@ async function unlockWith(pin) {
 function startUpgrade(data) {
   S.upgrading = true;
   lockFoot('');
-  const ask = () => Pad.set({
+  const ask = () => { lockFoot('new'); Pad.set({
     title: 'Security upgrade',
     sub: 'LocalNote now uses ' + S.newPinLength + '-digit PINs and stronger protection (Argon2id). Choose your new ' + S.newPinLength + '-digit PIN.',
     onEnter: first => {
+      if (weakPin(first)) return { error: WEAK_PIN };
+      lockFoot('');
       Pad.set({
         title: 'Confirm new PIN', sub: 'Enter the same ' + S.newPinLength + ' digits again.', onCancel: ask,
         onEnter: async second => {
@@ -846,7 +864,7 @@ function startUpgrade(data) {
         }
       });
     }
-  });
+  }); };
   ask();
 }
 
@@ -856,9 +874,12 @@ function startChangePin() {
   lockFoot('');
   const cancel = () => { Pad.clearLockout(); showScreen('settings', true); renderSettings(); };
   const askNew = () => {
+    lockFoot('new');
     Pad.set({
       title: 'New PIN', sub: 'Choose ' + S.newPinLength + ' new digits.', onCancel: cancel,
       onEnter: nw => {
+        if (weakPin(nw)) return { error: WEAK_PIN };
+        lockFoot('');
         Pad.set({
           title: 'Confirm new PIN', sub: 'Enter the new PIN again.', onCancel: cancel,
           onEnter: async conf => {
@@ -2709,6 +2730,7 @@ function duressFlow(on) {
     const askNew = () => Pad.set({
       title: 'Emergency erase PIN', sub: 'Choose ' + S.newPinLength + ' digits, at least 3 different from your PIN.', onCancel: cancel,
       onEnter: d1 => {
+        if (weakPin(d1)) return { error: WEAK_PIN };
         Pad.set({
           title: 'Confirm emergency PIN', sub: 'Enter it again.', onCancel: cancel,
           onEnter: async d2 => {
@@ -2813,6 +2835,7 @@ function boot() {
   $('#deleteAppRow').onclick = deleteAppFlow;
   $('#xferBack').onclick = endTransfer;
   $('#restoreBtn').onclick = chooseTransferFile;
+  $('#randomPin').onclick = suggestPin;
   $('#fab').onclick = newNote;
   $('#backBtn').onclick = goHome;
   $('#starBtn').onclick = () => S.current && toggleFav(S.current);
