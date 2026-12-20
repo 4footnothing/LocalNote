@@ -521,8 +521,12 @@ public final class Vault {
     }
 
     /** Checks the PIN again, then writes everything into one encrypted transfer file in the app's cache. */
-    private JSONObject prepareTransfer(String pin) throws Exception {
+    /** arg: {"pin":"…","code":true} (or just the PIN). With code, a new transfer code is mixed into the key and returned once; it isn't kept. */
+    private JSONObject prepareTransfer(String arg) throws Exception {
         if (dataKey == null) return err("locked");
+        String pin = arg; boolean useCode = false;
+        if (arg.startsWith("{")) { JSONObject a = new JSONObject(arg); pin = a.optString("pin", ""); useCode = a.optBoolean("code"); }
+        String code = useCode ? Transfer.newCode(random) : null;
         JSONObject v = verify(pin);
         if (!v.optBoolean("ok")) return v;
         Parsed p = parse(readAll(file));
@@ -542,14 +546,14 @@ public final class Vault {
         File out = new File(transferDir, "transfer.pnt");
         BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(out), 1 << 16);
         try {
-            Transfer.write(os, pin, ARGON, random, meta.toString(), new String(plain, StandardCharsets.UTF_8), allLog().toString(), ids, this::readImage);
+            Transfer.write(os, pin, code, Transfer.ARGON_TRANSFER, random, meta.toString(), new String(plain, StandardCharsets.UTF_8), allLog().toString(), ids, this::readImage);
         } finally {
             os.close();
             Arrays.fill(plain, (byte) 0);
         }
         transferFile = out;
-        log("Transfer file created");
-        return ok().put("bytes", out.length()).put("images", ids.size());
+        log(code == null ? "Transfer file created" : "Transfer file created (with a transfer code)");
+        return ok().put("bytes", out.length()).put("images", ids.size()).put("code", code == null ? "" : Transfer.formatCode(code));
     }
 
     /** Copies the installer and transfer file into a folder the person picked (USB stick, SD card, Download…). */
@@ -596,7 +600,7 @@ public final class Vault {
                 if (in == null) throw new IOException("can't open");
                 try { restoreHeader = Transfer.readHeader(in); } finally { in.close(); }
                 restoreUri = uri;
-                json = ok().put("name", displayName(cr, uri)).put("pinLength", restoreHeader.pinLength).toString();
+                json = ok().put("name", displayName(cr, uri)).put("pinLength", restoreHeader.pinLength).put("code", restoreHeader.needsCode()).toString();
             } catch (Exception e) {
                 restoreUri = null;
                 json = "{\"ok\":false,\"error\":\"not_transfer\",\"name\":" + JSONObject.quote(displayName(cr, uri)) + "}";
@@ -622,14 +626,18 @@ public final class Vault {
     }
 
     /** Restores a transfer file into a brand-new vault on this phone, protected by this phone's keystore. */
-    private JSONObject restoreTransfer(String pin) throws Exception {
+    /** arg: {"pin":"…","code":"…"} (or just the PIN, for a file without a code). */
+    private JSONObject restoreTransfer(String arg) throws Exception {
+        String pin = arg, code = null;
+        if (arg.startsWith("{")) { JSONObject a = new JSONObject(arg); pin = a.optString("pin", null); code = a.optString("code", null); }
         if (file.exists()) return err("exists");
         if (restoreUri == null || restoreHeader == null) return err("no_file");
         if (pin == null || !pin.matches("\\d+") || pin.length() != restoreHeader.pinLength) return err("bad_pin");
+        if (restoreHeader.needsCode() && (code = Transfer.normalizeCode(code)) == null) return err("bad_code");
         ContentResolver cr = activity.getContentResolver();
         InputStream in = cr.openInputStream(restoreUri);
         if (in == null) return err("no_file");
-        JSONObject r = restoreFrom(in, pin);
+        JSONObject r = restoreFrom(in, pin, code);
         if (!r.optBoolean("ok")) return r;
         boolean deleted = false;
         try { deleted = DocumentsContract.deleteDocument(cr, restoreUri); } catch (Exception ignored) { }
@@ -639,7 +647,9 @@ public final class Vault {
     }
 
     /** The restore itself, given the transfer file's bytes. Closes the stream. */
-    JSONObject restoreFrom(InputStream in, String pin) throws Exception {
+    JSONObject restoreFrom(InputStream in, String pin) throws Exception { return restoreFrom(in, pin, null); }
+
+    JSONObject restoreFrom(InputStream in, String pin, String code) throws Exception {
         if (file.exists()) { in.close(); return err("exists"); }
         byte[] key = randomBytes(32);
         lockNow();
@@ -647,7 +657,7 @@ public final class Vault {
         RestoreSink sink = new RestoreSink(this);
         String failure = null;
         try {
-            Transfer.read(new BufferedInputStream(in, 1 << 16), pin, sink);
+            Transfer.read(new BufferedInputStream(in, 1 << 16), pin, code, sink);
             if (sink.data == null) failure = "damaged";
         } catch (Transfer.WrongPin e) {
             failure = "wrong_pin";

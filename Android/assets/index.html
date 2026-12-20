@@ -874,7 +874,13 @@ window.__transferPicked = json => {
     onCancel: startSetup,
     onEnter: async pin => {
       Pad.msg('Restoring your notes… this can take a moment', false, true);
-      const res = await api('restoreTransfer', pin);
+      let code = null;
+      if (r.code) { // made with a transfer code: ask for it too
+        code = await dialog({ title: 'Transfer code', message: 'This file was made with a one-time transfer code. Enter the code your other device showed when it made the file.', prompt: { placeholder: 'XXXX-XXXX-XXXX-XXXX' }, confirm: 'Restore' });
+        if (!code) return { error: 'The transfer code is needed to open this file.' };
+        Pad.msg('Restoring your notes… this can take a moment', false, true);
+      }
+      const res = await api('restoreTransfer', { pin, code });
       if (res.ok) {
         let data; try { data = JSON.parse(res.data); } catch (e) { data = null; }
         S.pinLength = r.pinLength;
@@ -884,6 +890,8 @@ window.__transferPicked = json => {
           (res.deleted ? 'The transfer file was deleted from this phone.' : 'Please delete the transfer file from your Download folder: it is no longer needed.'), confirm: 'OK', cancel: null });
         return;
       }
+      if (res.error === 'bad_code') return { error: 'That isn’t a transfer code: it has 16 letters and digits, like ABCD-EFGH-JKMN-PQRS.' };
+      if (res.error === 'wrong_pin' && r.code) return { error: 'Incorrect PIN or transfer code.' };
       if (res.error === 'wrong_pin') return { error: 'Incorrect PIN. Use the PIN from your other phone.' };
       if (res.error === 'damaged') return { error: 'The transfer file is damaged or incomplete. Copy it again from your other phone.' };
       if (res.error === 'exists') { startUnlock(0); return; }
@@ -2385,7 +2393,7 @@ const XFER_ERRORS = {
 };
 function startTransfer() {
   closeAllOverlays();
-  S.xfer = { step: 'intro' };
+  S.xfer = { step: 'intro', useCode: true };
   renderTransfer();
   showScreen('transfer', true);
 }
@@ -2405,9 +2413,10 @@ function transferPin() {
     onEnter: async pin => {
       Pad.msg('Encrypting your notes and images…', false, true);
       flush();
-      const r = await api('prepareTransfer', pin);
+      const useCode = !!S.xfer.useCode;
+      const r = await api('prepareTransfer', { pin, code: useCode });
       if (!r.ok) return authError(r);
-      S.xfer = { step: 'connect', bytes: r.bytes, images: r.images };
+      S.xfer = { step: 'connect', bytes: r.bytes, images: r.images, code: r.code || '', useCode };
       try { Bridge.setTransferMode(true); } catch (e) {}
       renderTransfer();
       showScreen('transfer', true);
@@ -2437,6 +2446,11 @@ window.__transferSaved = ok => {
 };
 function renderTransfer() {
   const x = S.xfer, body = $('#xferBody');
+  const codeToo = x.code ? ' and the transfer code' : '';
+  // The one-time transfer code: shown here only, never stored; without it the file can't be opened.
+  const codeBoxes = () => x.code ? [h('div', { class: 'box ok' }, h('b', { text: 'Transfer code: ' }),
+    h('span', { text: x.code, style: 'font-family:ui-monospace,Consolas,monospace;font-size:1.15em;letter-spacing:.06em;white-space:nowrap;user-select:all' }),
+    h('div', { text: 'Enter it on the other device together with your PIN. Write it down now: it isn’t saved anywhere, and the file can’t be opened without it.', style: 'margin-top:6px' }))] : [];
   if (!x) return;
   body.textContent = '';
   const li = (...k) => h('li', {}, ...k);
@@ -2453,12 +2467,17 @@ function renderTransfer() {
         li('Your ', b(S.pinLength + '-digit PIN'), '. The other phone asks for the same PIN.')),
       h('div', { class: 'box info' }, b('How it’s protected: '), 'everything is packed into one file encrypted with AES-256 and your PIN (Argon2id). Without the PIN it can’t be opened. The new phone deletes the file once it’s restored.'),
       h('div', { class: 'box info' }, b('iPhone isn’t supported. '), 'An iPhone can’t install Android apps, and Android phones can’t copy files onto an iPhone over USB.'),
+      h('label', { style: 'display:flex;gap:10px;align-items:flex-start;margin:14px 2px;cursor:pointer' },
+        h('input', { type: 'checkbox', checked: x.useCode ? true : null, style: 'margin-top:3px;width:18px;height:18px;flex:none', onchange: e => { x.useCode = e.target.checked; } }),
+        h('span', {}, h('b', { text: 'Add a one-time transfer code (recommended). ' }),
+          'A random code shown once, needed together with your PIN, so a copy of the file can’t be cracked by guessing PINs. The other device needs LocalNote 0.10 (Windows), 0.3 (Linux) or 1.7 (Android) or newer: turn this off for an older version.')),
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: transferPin }, 'Continue')));
   } else if (x.step === 'connect') {
     body.append(
       h('div', { class: 'big-ic' }, icon('usb')),
       h('h1', { text: 'Connect the phones' }),
       h('div', { class: 'box ok' }, b('Transfer file ready: '), fmtSize(x.bytes) + (x.images ? ' · ' + x.images + (x.images === 1 ? ' image' : ' images') : '') + ', encrypted.'),
+      ...codeBoxes(),
       h('ol', { class: 'steps' },
         li('Plug the ', b('USB cable'), ' into both phones.'),
         li('On the ', b('other phone'), ': unlock it, tap the USB notification and choose ', b('File transfer'), '. If it asks “Allow access to phone data?”, tap ', b('Allow'), '.'),
@@ -2479,9 +2498,10 @@ function renderTransfer() {
         li('Open ', b('My Files'), ' › ', b('Download'), '.'),
         li('Tap ', b('LocalNote (install).apk'), ' and install it. Android may ask you to allow installs from My Files first.'),
         li('Open LocalNote and tap ', b('Restore from another phone'), '.'),
-        li('Choose ', b('Private Notes transfer….pnt'), ' and enter your PIN.')),
+        li('Choose ', b('Private Notes transfer….pnt'), ' and enter your PIN' + codeToo + '.')),
       h('div', { class: 'box info', text: 'Your notes are still on this phone. If you no longer need them here, use Erase all notes in Settings once the other phone is set up.' }),
       ...(usb ? [] : [h('div', { class: 'box info', text: 'Once the other phone is set up, delete the saved transfer file wherever you put it (a computer, a stick, a card): anyone who gets a copy can try to guess your PIN.' })]),
+      ...codeBoxes(),
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: endTransfer }, 'Done')));
   }
 }

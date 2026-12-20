@@ -24,6 +24,7 @@ The package id stays `app.privatenotes` so 1.4.0 installs over 1.3 and keeps its
 
 ## Changes
 
+- **1.7.0** A one-time transfer code, on by default: a random 16-character code (80 bits) shown once when the transfer file is made and asked for, with the PIN, when it is restored. A copy of a coded file can't be cracked by guessing PINs. Typing it is forgiving (case, spaces, dashes, O/0 and I/1). Older versions can't open coded files, so the option can be turned off. Files without a code use heavier Argon2id (128 MiB, t=4). Readable by Windows 0.10.0 and Linux 0.3.0 and newer.
 - **1.6.0** Emergency erase PIN, as on the desktop (Settings › Emergency erase PIN, off by default): a second PIN that erases
   every page, image, the log and the settings when entered on the lock screen, even during a wrong-PIN wait, and leaves the app
   looking freshly installed. It must be at least 3 digits different from your PIN; changing the PIN turns it off. Erasing now

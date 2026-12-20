@@ -36,6 +36,49 @@ final class Transfer {
     private static final int CHUNK = 1 << 20;
     private static final long MAX_RECORD = 64L << 20;
 
+    /**
+     * kdfType 3 (transfer code, since 1.7.0 / Windows 0.10.0 / Linux 0.3.0): key = Argon2id(PIN | 0x00 | code, salt), where the code
+     * is 16 random Crockford base32 characters (80 bits) shown once on the sending device, so a copy of the file can't be guessed
+     * offline whatever the PIN. Older versions reject such a file ("bad transfer header").
+     */
+    static final int KDF_ARGON2ID_CODE = 3;
+    /** Files without a code: heavier than the vault's 64 MiB, still fine for phones (1.3+ read the settings from the header). */
+    static final Vault.Kdf ARGON_TRANSFER = new Vault.Kdf(Vault.KDF_ARGON2ID, 4, 128 * 1024, 4, Vault.PIN_LENGTH);
+    private static final String CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; // Crockford base32: no I, L, O, U
+    private static final int CODE_LENGTH = 16;
+
+    /** A new transfer code: 16 characters, 5 random bits each (80 bits). */
+    static String newCode(SecureRandom rnd) {
+        byte[] b = new byte[CODE_LENGTH];
+        rnd.nextBytes(b);
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) sb.append(CODE_ALPHABET.charAt(x & 31)); // 256 is a multiple of 32: no bias
+        return sb.toString();
+    }
+
+    /** Typed code → canonical form, forgiving case, spaces, dashes and O/0, I/L/1 mix-ups; null if it can't be a code. */
+    static String normalizeCode(String s) {
+        if (s == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for (char c0 : s.toUpperCase(java.util.Locale.ROOT).toCharArray()) {
+            char c = c0 == 'O' ? '0' : (c0 == 'I' || c0 == 'L') ? '1' : c0;
+            if (c == ' ' || c == '-') continue;
+            if (CODE_ALPHABET.indexOf(c) < 0) return null;
+            sb.append(c);
+        }
+        return sb.length() == CODE_LENGTH ? sb.toString() : null;
+    }
+
+    static String formatCode(String c) { return c.substring(0, 4) + "-" + c.substring(4, 8) + "-" + c.substring(8, 12) + "-" + c.substring(12, 16); }
+
+    private static byte[] key(String pin, String code, byte[] salt, Vault.Kdf kdf) throws Exception {
+        if (kdf.type != KDF_ARGON2ID_CODE) return Vault.derive(pin, salt, kdf);
+        if (code == null) throw new IOException("this transfer file needs its transfer code");
+        byte[] pw = (pin + "\0" + code).getBytes(StandardCharsets.UTF_8);
+        try { return Argon2.hash(pw, salt, kdf.iterations, kdf.memKiB, kdf.lanes, 32); }
+        finally { Arrays.fill(pw, (byte) 0); }
+    }
+
     interface ImageReader { byte[] get(String id) throws Exception; }
 
     interface Sink {
@@ -49,12 +92,20 @@ final class Transfer {
     static final class Header {
         byte[] raw; int kdfType, pinLength, iterations, memKiB, lanes; byte[] salt, noncePrefix;
         Vault.Kdf kdf() { return new Vault.Kdf(kdfType, iterations, memKiB, lanes, pinLength); }
+        boolean needsCode() { return kdfType == KDF_ARGON2ID_CODE; }
     }
 
     // ------------------------------------------------------------------ writing
 
     static void write(OutputStream out, String pin, Vault.Kdf kdf, SecureRandom rnd, String meta, String data, String log,
                       List<String> imageIds, ImageReader images) throws Exception {
+        write(out, pin, null, kdf, rnd, meta, data, log, imageIds, images);
+    }
+
+    /** code: null for a PIN-only file, else a newCode() (the file then needs PIN and code). */
+    static void write(OutputStream out, String pin, String code, Vault.Kdf kdf, SecureRandom rnd, String meta, String data, String log,
+                      List<String> imageIds, ImageReader images) throws Exception {
+        if (code != null) kdf = new Vault.Kdf(KDF_ARGON2ID_CODE, kdf.iterations, kdf.memKiB, kdf.lanes, kdf.pinLength);
         byte[] salt = new byte[16], prefix = new byte[8];
         rnd.nextBytes(salt);
         rnd.nextBytes(prefix);
@@ -64,7 +115,7 @@ final class Transfer {
         h.writeInt(kdf.iterations); h.writeInt(kdf.memKiB); h.writeByte(kdf.lanes); h.write(salt); h.write(prefix);
         h.flush();
         byte[] header = hb.toByteArray();
-        byte[] key = Vault.derive(pin, salt, kdf);
+        byte[] key = key(pin, code, salt, kdf);
         out.write(header);
         ChunkWriter cw = new ChunkWriter(out, key, header, prefix);
         try {
@@ -154,15 +205,17 @@ final class Transfer {
         h.kdfType = b.get(); h.pinLength = b.get(); h.iterations = b.getInt(); h.memKiB = b.getInt(); h.lanes = b.get();
         h.salt = new byte[16]; b.get(h.salt);
         h.noncePrefix = new byte[8]; b.get(h.noncePrefix);
-        if (h.kdfType != Vault.KDF_ARGON2ID || h.iterations < 1 || h.iterations > 20 || h.memKiB < 8192 || h.memKiB > 1 << 20
+        if ((h.kdfType != Vault.KDF_ARGON2ID && h.kdfType != KDF_ARGON2ID_CODE) || h.iterations < 1 || h.iterations > 20 || h.memKiB < 8192 || h.memKiB > 1 << 20
                 || h.lanes < 1 || h.lanes > 16 || h.pinLength < 4 || h.pinLength > 16) throw new IOException("bad transfer header");
         return h;
     }
 
     /** Decrypts and hands every record to the sink. Throws WrongPinException if the PIN doesn't open the file. */
-    static void read(InputStream in, String pin, Sink sink) throws Exception {
+    static void read(InputStream in, String pin, Sink sink) throws Exception { read(in, pin, null, sink); }
+
+    static void read(InputStream in, String pin, String code, Sink sink) throws Exception {
         Header h = readHeader(in);
-        byte[] key = Vault.derive(pin, h.salt, h.kdf());
+        byte[] key = key(pin, code, h.salt, h.kdf());
         try {
             ChunkReader cr = new ChunkReader(in, key, h.raw, h.noncePrefix);
             DataInputStream p = new DataInputStream(cr);

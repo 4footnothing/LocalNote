@@ -5,9 +5,9 @@ Notes move between devices in one encrypted `.pnt` transfer file that only opens
 
 | Folder | Platform | Builds | Version |
 |---|---|---|---|
-| [Windows/](Windows/) | Windows 10/11 | `Windows\build.ps1` → `Windows\out\LocalNote.exe` | 0.9.x |
-| [Linux/](Linux/) | Linux x64 desktop (GTK + WebKitGTK) | `Linux\build.ps1` → `Linux/out/LocalNote` | 0.2.x |
-| [Android/](Android/) | Android 8+ | `Android\build.ps1` → `Android\out\LocalNote.apk` | 1.6.x |
+| [Windows/](Windows/) | Windows 10/11 | `Windows\build.ps1` → `Windows\out\LocalNote.exe` | 0.10.x |
+| [Linux/](Linux/) | Linux x64 desktop (GTK + WebKitGTK) | `Linux\build.ps1` → `Linux/out/LocalNote` | 0.3.x |
+| [Android/](Android/) | Android 8+ | `Android\build.ps1` → `Android\out\LocalNote.apk` | 1.7.x |
 
 Each folder is a separate copy of the app with its own version number, so one platform can change without touching the others.
 The `.pnt` transfer format is shared, so all three read each other's transfer files.
