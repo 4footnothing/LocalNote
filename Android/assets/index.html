@@ -396,8 +396,9 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
       <div class="seg" id="themeSeg"></div>
       <div class="label">Security</div>
       <div class="group">
-        <button class="set-row" id="changePinRow"><span data-ic="key"></span><div class="set-main"><div class="set-t">Change PIN</div><div class="set-d">Pick a new 6-digit PIN</div></div><span data-ic="chev"></span></button>
+        <button class="set-row" id="changePinRow"><span data-ic="key"></span><div class="set-main"><div class="set-t">Change PIN</div><div class="set-d">Pick a new 10-digit PIN</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="logRow"><span data-ic="log"></span><div class="set-main"><div class="set-t">Activity log</div><div class="set-d">When the app was opened, and on which device</div></div><span data-ic="chev"></span></button>
+        <button class="set-row" id="duressRow"><span data-ic="trash"></span><div class="set-main"><div class="set-t">Emergency erase PIN</div><div class="set-d" id="duressSub">Off</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="lockNowRow"><span data-ic="lock"></span><div class="set-main"><div class="set-t">Lock now</div><div class="set-d">Also locks by itself whenever you leave the app</div></div></button>
       </div>
       <div class="label">Import &amp; export</div>
@@ -696,8 +697,7 @@ const Pad = {
     this.value = ''; this.dots(); this.msg(text, true);
     const d = $('#dots'); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake');
   },
-  lockout(secs) {
-    this.disabled = true; $('#lock').classList.add('disabled');
+  lockout(secs) { // the pad stays usable: a PIN typed now isn't checked or counted, but the emergency erase PIN still works
     clearInterval(this.timer);
     const end = Date.now() + secs * 1000;
     const tick = () => {
@@ -789,6 +789,7 @@ async function unlockWith(pin) {
     openVault(data);
     return;
   }
+  if (r.error === 'reset') { startSetup(); return; } // the emergency erase PIN: everything is gone, as on a first run
   return authError(r);
 }
 
@@ -838,7 +839,7 @@ function startChangePin() {
             if (conf !== nw) { askNew(); return { error: "Those PINs didn't match. Try again." }; }
             Pad.msg('Updating…', false, true);
             const r = await api('changePin', { old: current, pin: nw });
-            if (r.ok) { current = ''; S.pinLength = S.newPinLength; showScreen('settings', true); renderSettings(); toast('PIN changed'); return; }
+            if (r.ok) { current = ''; S.pinLength = S.newPinLength; showScreen('settings', true); renderSettings(); toast(r.duressOff ? 'PIN changed. The emergency erase PIN was turned off: set it again if you want it.' : 'PIN changed'); return; }
             if (r.error === 'wrong_pin' || r.error === 'locked_out') { startChangePin(); return authError(r); }
             return authError(r);
           }
@@ -2489,6 +2490,45 @@ function renderTransfer() {
 function renderThemeSeg() {
   for (const b of $$('#themeSeg button')) b.classList.toggle('on', b.dataset.t === S.theme);
 }
+function duressFlow(on) {
+  if (on) {
+    sheet([{ icon: 'trash', label: 'Turn off', onClick: async () => { const r = await api('clearDuress'); if (r.ok) { renderSettings(); toast('Emergency erase PIN turned off'); } } }],
+      { title: 'Emergency erase PIN', footer: 'Entering it on the lock screen erases every page, image and the log, then shows the first-run screen.' });
+    return;
+  }
+  dialog({ title: 'Emergency erase PIN', message: "A second PIN that silently erases everything when it's entered on the lock screen, for when someone forces you to open LocalNote. It must be at least 3 digits different from your real PIN, so a typo can't trigger it. What it can't do: someone who made a copy of the phone's storage beforehand may still recover deleted files, and erasing data you're legally required to hand over can itself be an offence.", confirm: 'Set it up' }).then(ok => {
+    if (!ok) return;
+    closeAllOverlays(); showScreen('lock', true); lockFoot('');
+    const cancel = () => { Pad.clearLockout(); showScreen('settings', true); renderSettings(); };
+    let current = '';
+    const askNew = () => Pad.set({
+      title: 'Emergency erase PIN', sub: 'Choose ' + S.newPinLength + ' digits, at least 3 different from your PIN.', onCancel: cancel,
+      onEnter: d1 => {
+        if (weakPin(d1)) return { error: WEAK_PIN };
+        Pad.set({
+          title: 'Confirm emergency PIN', sub: 'Enter it again.', onCancel: cancel,
+          onEnter: async d2 => {
+            if (d2 !== d1) { askNew(); return { error: "Those didn't match. Try again." }; }
+            Pad.msg('Saving…', false, true);
+            const r = await api('setDuress', { pin: current, duress: d2 });
+            if (r.ok) { current = ''; cancel(); toast('Emergency erase PIN set'); return; }
+            if (r.error === 'too_close') { askNew(); return { error: 'Too close to your real PIN: change at least 3 digits.' }; }
+            return authError(r);
+          }
+        });
+      }
+    });
+    Pad.set({
+      title: 'Current PIN', sub: 'Enter the PIN you use now.', onCancel: cancel, len: S.pinLength,
+      onEnter: async pin => {
+        Pad.msg('Checking…', false, true);
+        const r = await api('verify', pin);
+        if (!r.ok) return authError(r);
+        current = pin; askNew();
+      }
+    });
+  });
+}
 async function renderSettings() {
   renderThemeSeg();
   if (!S.data) return;
@@ -2501,6 +2541,8 @@ async function renderSettings() {
     $('#statImages').textContent = r.imgCount ? r.imgCount + ' · ' + fmtSize(r.imgBytes) : 'None';
     $('#statEnc').textContent = 'AES-256-GCM' + (r.kdf ? ' · ' + r.kdf + ' ' + S.pinLength + '-digit PIN' : '') + (r.hardware ? ' · locked to this phone' : '');
     $('#statDevice').textContent = r.device || '–';
+    $('#duressSub').textContent = r.duress ? 'On: entering it on the lock screen erases everything' : 'Off';
+    $('#duressRow').onclick = () => duressFlow(r.duress);
   }
 }
 

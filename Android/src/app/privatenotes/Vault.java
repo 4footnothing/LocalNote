@@ -48,6 +48,7 @@ import java.util.concurrent.Executors;
 import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
@@ -72,6 +73,7 @@ public final class Vault {
     private static final String LOG_ALIAS = "private_notes_log_v1";
     private static final byte[] IMG_MAGIC = {'P', 'N', 'I', '1'};
     private static final byte[] LOG_MAGIC = {'P', 'N', 'L', '1'};
+    private static final byte[] DURESS_MAGIC = {'P', 'N', 'D', '1'};
     private static final int MAX_LOG = 300;
     private static final int LEGACY_ITERATIONS = 120_000;         // v1 vaults (PBKDF2, 6-digit PIN)
     static final int PIN_LENGTH = 10;
@@ -89,6 +91,7 @@ public final class Vault {
     private final File imgDir;
     private final File logFile;      // pending: events logged while locked, under a keystore key that needs no PIN
     private final File mainLogFile;  // the real log, encrypted with the data key (needs the PIN)
+    private final File duressFile;   // the emergency erase PIN's check value, if one is set
     private final File transferDir;
     private File transferFile;      // encrypted transfer package being sent from this phone
     private Uri restoreUri;          // transfer package picked on a new phone
@@ -129,6 +132,7 @@ public final class Vault {
         this.imgDir = new File(activity.getFilesDir(), "images");
         this.logFile = new File(activity.getFilesDir(), "log.bin");
         this.mainLogFile = new File(activity.getFilesDir(), "logmain.bin");
+        this.duressFile = new File(activity.getFilesDir(), "duress.bin");
         this.transferDir = new File(activity.getCacheDir(), "transfer");
         deleteTransferFiles();
     }
@@ -311,6 +315,14 @@ public final class Vault {
             case "erase":
                 erase();
                 return ok();
+            case "setDuress": {
+                JSONObject a = new JSONObject(arg);
+                return setDuress(a.optString("pin", null), a.optString("duress", null));
+            }
+            case "clearDuress":
+                if (dataKey == null) return err("locked");
+                if (duressFile.exists() && duressFile.delete()) log("Emergency erase PIN turned off");
+                return ok();
             case "takeImport": {
                 if (dataKey == null) return err("locked");
                 String p = pendingImport;
@@ -325,7 +337,7 @@ public final class Vault {
                 try { if (header != null) cur = parse(readAll(file)).kdf; } catch (Exception ignored) { }
                 return ok().put("bytes", file.length()).put("hardware", header != null && header[5] == 1)
                         .put("kdf", cur == null ? "" : cur.type == KDF_ARGON2ID ? "Argon2id" : "PBKDF2")
-                        .put("imgBytes", imgBytes).put("imgCount", imgCount).put("device", device());
+                        .put("imgBytes", imgBytes).put("imgCount", imgCount).put("device", device()).put("duress", duressFile.exists());
             }
             case "getImage": {
                 if (dataKey == null) return err("locked");
@@ -413,11 +425,11 @@ public final class Vault {
     private JSONObject unlock(String pin) throws Exception {
         if (!validPin(pin)) return err("bad_pin");
         if (!file.exists()) return err("no_vault");
-        long wait = waitSeconds();
-        if (wait > 0) return err("locked_out").put("wait", wait);
-
         Parsed p = parse(readAll(file));
         if (pin.length() != p.kdf.pinLength) return err("bad_pin");
+        if (isDuress(pin)) { duressWipe(); return err("reset"); } // checked first, even during a wrong-PIN wait (someone may have run one up first)
+        long wait = waitSeconds();
+        if (wait > 0) return err("locked_out").put("wait", wait);
         byte[] inner;
         try {
             inner = p.mode == 1 ? keystoreDecrypt(p.wrapped) : p.wrapped;
@@ -465,7 +477,8 @@ public final class Vault {
         if (!v.optBoolean("ok")) return v;
         rewrap(newPin);
         log("PIN changed");
-        return ok();
+        boolean duressOff = duressFile.exists() && duressFile.delete(); // it could now be a typo away from the new PIN
+        return ok().put("duressOff", duressOff);
     }
 
     /**
@@ -481,6 +494,8 @@ public final class Vault {
         Parsed p = parse(readAll(file));
         if (!p.kdf.legacy()) return err("not_needed");
         rewrap(newPin);
+        //noinspection ResultOfMethodCallIgnored
+        duressFile.delete();
         log("Security upgraded: Argon2id and a 10-digit PIN");
         return ok();
     }
@@ -669,6 +684,7 @@ public final class Vault {
         lockNow();
         pendingImport = null;
         pendingExport = null;
+        try { deleteKeystoreKey(KS_ALIAS); } catch (Exception ignored) { } // first: without it the vault can't be opened even from storage that survives deletion
         File[] imgs = imgDir.listFiles();
         if (imgs != null) for (File f : imgs) //noinspection ResultOfMethodCallIgnored
             f.delete();
@@ -679,8 +695,62 @@ public final class Vault {
         tmp.delete();
         //noinspection ResultOfMethodCallIgnored
         mainLogFile.delete(); // the history (also unreadable now that the data key is gone); "All notes erased" stays in the pending log
-        try { deleteKeystoreKey(); } catch (Exception ignored) { }
+        //noinspection ResultOfMethodCallIgnored
+        duressFile.delete(); // no PIN left for it to stand beside
         resetFailures();
+    }
+
+    // ---------------------------------------------------------------- emergency erase (duress) PIN
+
+    /**
+     * duress.bin = "PND1" | salt(16) | HMAC-SHA256(Argon2id(duress PIN, salt), "LocalNote duress v1"), as on the desktop. Its own
+     * salt, so it survives rewrapping. Cracking it offline gives only the duress PIN, never the real one.
+     */
+    private static byte[] duressTag(String pin, byte[] salt) throws Exception {
+        byte[] k = derive(pin, salt, ARGON);
+        try {
+            Mac m = Mac.getInstance("HmacSHA256");
+            m.init(new SecretKeySpec(k, "HmacSHA256"));
+            return m.doFinal("LocalNote duress v1".getBytes(StandardCharsets.US_ASCII));
+        } finally { Arrays.fill(k, (byte) 0); }
+    }
+
+    private boolean isDuress(String pin) {
+        try {
+            if (!duressFile.exists()) return false;
+            byte[] d = readAll(duressFile);
+            if (d.length != 52 || !Arrays.equals(Arrays.copyOf(d, 4), DURESS_MAGIC)) return false;
+            return MessageDigest.isEqual(duressTag(pin, Arrays.copyOfRange(d, 4, 20)), Arrays.copyOfRange(d, 20, 52));
+        } catch (Exception e) { return false; }
+    }
+
+    /** The emergency erase PIN was entered: delete everything as if the app had never been set up, the log and settings included. */
+    private void duressWipe() {
+        erase();
+        for (File f : new File[]{logFile, mainLogFile, duressFile}) //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        try { deleteKeystoreKey(LOG_ALIAS); } catch (Exception ignored) { }
+        prefs.edit().clear().commit();
+    }
+
+    /** Sets the emergency erase PIN: a full new PIN at least 3 digits away from the real one, so a typo can't erase the notes. */
+    private JSONObject setDuress(String pin, String duress) throws Exception {
+        if (dataKey == null) return err("locked");
+        if (!validNewPin(duress) || pin == null) return err("bad_pin");
+        if (weakPin(duress)) return err("weak_pin");
+        JSONObject v = verify(pin);
+        if (!v.optBoolean("ok")) return v;
+        int diff = 0;
+        for (int i = 0; i < duress.length(); i++) if (i >= pin.length() || pin.charAt(i) != duress.charAt(i)) diff++;
+        if (pin.length() == duress.length() && diff < 3) return err("too_close");
+        byte[] salt = randomBytes(16);
+        byte[] content = concat(concat(DURESS_MAGIC, salt), duressTag(duress, salt));
+        File t = new File(duressFile.getPath() + ".tmp");
+        FileOutputStream fo = new FileOutputStream(t);
+        try { fo.write(content); fo.getFD().sync(); } finally { fo.close(); }
+        if (!t.renameTo(duressFile)) throw new IOException("rename failed");
+        log("Emergency erase PIN turned on");
+        return ok();
     }
 
     // ---------------------------------------------------------------- attempts
@@ -829,10 +899,12 @@ public final class Vault {
         return c.doFinal(blob, 1 + ivLen, blob.length - 1 - ivLen);
     }
 
-    private static void deleteKeystoreKey() throws Exception {
+    private static void deleteKeystoreKey() throws Exception { deleteKeystoreKey(KS_ALIAS); }
+
+    private static void deleteKeystoreKey(String alias) throws Exception {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
-        if (ks.containsAlias(KS_ALIAS)) ks.deleteEntry(KS_ALIAS);
+        if (ks.containsAlias(alias)) ks.deleteEntry(alias);
     }
 
     // ---------------------------------------------------------------- images

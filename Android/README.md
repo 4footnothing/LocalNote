@@ -24,6 +24,10 @@ The package id stays `app.privatenotes` so 1.4.0 installs over 1.3 and keeps its
 
 ## Changes
 
+- **1.6.0** Emergency erase PIN, as on the desktop (Settings › Emergency erase PIN, off by default): a second PIN that erases
+  every page, image, the log and the settings when entered on the lock screen, even during a wrong-PIN wait, and leaves the app
+  looking freshly installed. It must be at least 3 digits different from your PIN; changing the PIN turns it off. Erasing now
+  deletes the Keystore key first.
 - **1.5.0** Hidden from accessibility services, autofill, the assistant and content capture; taps ignored while another app
   draws over it. Copied text marked sensitive (out of keyboard clipboard history) and cleared after a minute or when the app is
   left. The activity log is now encrypted with the notes' key (needs the PIN) and goes with "Erase all notes"; events while locked
