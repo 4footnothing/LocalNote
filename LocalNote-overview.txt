@@ -545,9 +545,10 @@ Windows - verified:
   Automation leak measurement, process-shield and thread-shield probes, watchdog (admin stand-in and
   a launcher keeping only the thread handle), --approve with a handle-keeping launcher, relaunch on
   lock, environment-variable attack, PDF export; the owner's real install updated with update.ps1
-  to 0.12.0 (0.11.0 started with all threads shielded; owner confirmed unlock on 0.8.1).
-- NOT verified: the new 0.9-0.12 screens by eye (weak-PIN message, random PIN, status rows, transfer
-  code checkbox/display/prompt, backup screens), a real backup to a USB stick, phone transfer over USB (needs the phone), admin-level attacks incl.
+  to 0.12.0 (0.11.0 started with all threads shielded; owner confirmed unlock on 0.8.1); the owner
+  made a backup on the real install with 0.12.0 and confirmed it works.
+- NOT verified: the new 0.9-0.10 screens by eye (weak-PIN message, random PIN, status rows, transfer
+  code checkbox/display/prompt), phone transfer over USB (needs the phone), admin-level attacks incl.
   page file and hibernation file analysis (need elevation), touch/pen input (needs touch hardware).
 
 Android:
