@@ -79,6 +79,9 @@ A copy of the exe never carries notes. Opening a copy says so.
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag (`windows-a.b.c` since 0.8.1) and a GitHub release.
 
+**0.13.0, 21 December 2026**
+- Backup reminder: after unlocking, a reminder with a *Back up* button once the last backup is older than a month (or a week, or never: Settings › Backup reminder), at most every 3 days. Settings shows when the last backup was. Kept inside the encrypted notes; nothing runs while LocalNote is locked or closed.
+
 **0.12.0, 20 December 2026**
 - **Back up everything** (Settings): one encrypted file with the pages, folders, images, videos, sounds and the activity log, saved with a copy of the app to a folder you choose. It uses the heavy Argon2id (512 MiB, t=4) and an optional backup code; the file is read back and checked before it is offered, and the saved copy is compared with it. Restore it with *Restore from another device* on a PC without notes; restoring keeps the backup file. Videos and sounds travel in a new record kind that older readers skip (clips up to 128 MiB). Transfer files are now read back and checked before they are offered too. Linux 0.5.0 restores the same backups.
 
