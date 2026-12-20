@@ -421,6 +421,8 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
         <button class="set-row" id="importRow"><span data-ic="download"></span><div class="set-main"><div class="set-t">Import from Samsung Notes</div><div class="set-d">Word (.docx) or Text (.txt) files</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="transferRow"><span data-ic="usb"></span><div class="set-main"><div class="set-t">Transfer to another device</div><div class="set-d">To an Android phone over USB, or to another computer</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="backupRow"><span data-ic="shield"></span><div class="set-main"><div class="set-t">Back up everything</div><div class="set-d">One encrypted file with pages, images, videos and sounds</div></div><span data-ic="chev"></span></button>
+        <div class="set-row"><span data-ic="log"></span><div class="set-main"><div class="set-t">Backup reminder</div><div class="set-d" id="backupSub">–</div></div></div>
+        <div class="seg" id="backupSeg" style="margin:0 14px 10px"></div>
         <button class="set-row" id="exportAllRow"><span data-ic="upload"></span><div class="set-main"><div class="set-t">Export all pages</div><div class="set-d">Text, PDF, Word or Google Docs</div></div><span data-ic="chev"></span></button>
       </div>
       <div class="label">Storage</div>
@@ -949,6 +951,7 @@ window.__transferPicked = json => {
         S.pinLength = r.pinLength;
         S.theme = Bridge.getTheme() || S.theme; applyTheme();
         openVault(data || {});
+        if (res.backup) S.data.prefs.backupNag = Date.now(); // just restored from one: no reminder on top of the welcome
         const got = [res.images ? res.images + (res.images === 1 ? ' image' : ' images') : '', res.media ? res.media + (res.media === 1 ? ' video or sound' : ' videos and sounds') : ''].filter(Boolean);
         dialog({ title: 'Welcome back', message: 'Your notes' + (got.length ? ' and ' + got.join(' and ') : '') + ' were restored from ' + (res.backup ? 'a backup made on ' : '') + res.from + '. ' +
           (res.backup ? 'The backup file was kept: keep it somewhere safe.' : res.deleted ? 'The transfer file was deleted.' : 'Please delete the transfer file: it is no longer needed.') +
@@ -1014,7 +1017,9 @@ function normalizeData(d) {
   const prefs = d.prefs && typeof d.prefs === 'object' ? d.prefs : {};
   return {
     v: 1,
-    prefs: { sort: SORTS.some(s => s.k === prefs.sort) ? prefs.sort : 'edited' },
+    prefs: { sort: SORTS.some(s => s.k === prefs.sort) ? prefs.sort : 'edited',
+      // Backup reminder, kept in the encrypted notes: last saved backup, days between reminders (0 = off), last reminder shown.
+      backupAt: +prefs.backupAt > 0 ? +prefs.backupAt : 0, backupEvery: [0, 7, 30].includes(prefs.backupEvery) ? prefs.backupEvery : 30, backupNag: +prefs.backupNag > 0 ? +prefs.backupNag : 0 },
     folders: folders.filter(f => f && typeof f === 'object').map(f => ({
       id: String(f.id || uid()), name: String(f.name || 'Folder'), icon: String(f.icon || ''), created: +f.created || Date.now()
     })),
@@ -1035,6 +1040,24 @@ function openVault(data) {
   // Tidy up image files no page uses any more (only ever runs on data that loaded correctly).
   api('gcImages', allImageIds().join(','));
   checkImport();
+  setTimeout(backupReminder, 1500);
+}
+function backupWhen() {
+  const t = S.data.prefs.backupAt, d = t ? Math.max(0, Math.floor((Date.now() - t) / 86400000)) : -1;
+  return d < 0 ? 'No backup yet' : d === 0 ? 'Last backup today' : d === 1 ? 'Last backup yesterday' : 'Last backup ' + d + ' days ago';
+}
+/* At unlock: a reminder once the last backup is older than the chosen interval, at most every 3 days. Nothing runs while locked. */
+function backupReminder() {
+  const p = S.data && S.data.prefs, now = Date.now(), day = 86400000;
+  if (!p || !p.backupEvery || !S.data.notes.length || S.screen !== 'home') return;
+  if (now - p.backupAt < p.backupEvery * day || now - p.backupNag < 3 * day) return;
+  p.backupNag = now; markDirty();
+  toast(backupWhen() + '. A backup keeps your notes if this computer is lost or breaks.', { action: 'Back up', onAction: () => startTransfer(true), ms: 12000 });
+}
+function renderBackupSeg() {
+  const every = S.data.prefs.backupEvery;
+  $('#backupSub').textContent = backupWhen() + (every ? ' · reminds you after ' + (every === 7 ? 'a week' : 'a month') : ' · reminders off');
+  for (const b of $$('#backupSeg button')) b.classList.toggle('on', +b.dataset.d === every);
 }
 function allImageIds() {
   const ids = new Set();
@@ -2608,7 +2631,7 @@ async function saveCopy() {
 window.__transferSaved = ok => {
   if (!S.xfer) return;
   S.xfer.busy = null;
-  if (ok) { S.xfer.step = 'done'; S.xfer.how = 'folder'; }
+  if (ok) { S.xfer.step = 'done'; S.xfer.how = 'folder'; if (S.xfer.backup && S.data) { S.data.prefs.backupAt = Date.now(); markDirty(); flush(); } }
   else S.xfer.error = 'The files weren’t saved. Try again, or choose a different folder.';
   renderTransfer();
 };
@@ -2833,6 +2856,7 @@ async function renderSettings() {
   renderThemeSeg();
   if (!S.data) return;
   $('#statPages').textContent = S.data.notes.length;
+  renderBackupSeg();
   const fc = S.data.folders.length;
   $('#statFolders').textContent = fc ? 'In ' + fc + (fc === 1 ? ' folder' : ' folders') + ' and Private' : '';
   const r = await api('info');
@@ -2906,6 +2930,8 @@ function boot() {
   $('#exportAllRow').onclick = () => exportMenu(sortNotes(S.data.notes), 'LocalNote');
   $('#transferRow').onclick = () => startTransfer(false);
   $('#backupRow').onclick = () => startTransfer(true);
+  for (const [d, t] of [[0, 'Off'], [7, 'Weekly'], [30, 'Monthly']])
+    $('#backupSeg').append(h('button', { 'data-d': d, onclick: () => { if (!S.data) return; S.data.prefs.backupEvery = d; markDirty(); renderBackupSeg(); } }, t));
   $('#moveAppRow').onclick = moveAppFlow;
   $('#deleteAppRow').onclick = deleteAppFlow;
   $('#xferBack').onclick = endTransfer;
