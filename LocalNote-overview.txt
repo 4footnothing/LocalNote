@@ -1,6 +1,6 @@
 LOCALNOTE - TECHNICAL OVERVIEW FOR REVIEWERS
 =============================================
-Updated 21 December 2026. Covers Windows 0.12.0, Linux 0.5.0 and Android 1.9.0.
+Updated 21 December 2026. Covers Windows 0.13.0, Linux 0.6.0 and Android 1.9.0.
 
 This file describes the whole project so another reviewer (human or AI model) can give informed
 reviews and suggestions without reading all the code first. It states what the app does, how it is
@@ -15,9 +15,9 @@ CONTENTS
   2. Repository layout, versions and conventions
   3. Architecture shared by all three platforms
   4. Cryptography and file formats
-  5. Windows version (0.12.0)
+  5. Windows version (0.13.0)
   6. Android version (1.9.0)
-  7. Linux version (0.5.0)
+  7. Linux version (0.6.0)
   8. Threat model: what is defended and what isn't
   9. Limitations (per platform, honest)
  10. Expectations and decisions already made
@@ -232,7 +232,7 @@ Transfer file (.pnt), identical on all platforms:
 
 
 -----------------------------------------------------------------------------------------------
-5. WINDOWS VERSION (0.12.0)
+5. WINDOWS VERSION (0.13.0)
 -----------------------------------------------------------------------------------------------
 Stack: C# on .NET Framework 4.8 (present on every Windows 10/11), WinForms window, WebView2
 (Chromium) for the page, one exe of about 1.6 MB with WebView2 assemblies embedded. Built with a
@@ -279,6 +279,9 @@ Protections (see Windows\SECURITY.md for details and the history F1-F41):
 - Media: images re-encoded (max 1600 px, EXIF dropped); videos/sounds have metadata stripped.
 - Backup (0.12.0): Settings > Back up everything writes the .pnt (with clips, see section 4) and
   LocalNote.exe to a picked folder, after a read-back check and a SHA-256 compare of the copy.
+  Reminder (0.13.0 / Linux 0.6.0): at unlock, a toast with a Back up button when the last saved
+  backup is older than the chosen interval (monthly default, weekly, off), at most every 3 days.
+  prefs.backupAt / backupEvery / backupNag live in the notes JSON (encrypted); page-only.
 - Locks: idle 1-15 min (default 5), about 1 min in the background, minimised, closed, Windows lock,
   user switch, RDP disconnect, sleep, screen saver.
 - Settings > This PC: account type (standard / admin / elevated), UAC level, Secure Boot, BitLocker,
@@ -323,7 +326,7 @@ Versions 1.4.0 to 1.9.0 have NOT been installed on a phone yet (built, signed an
 
 
 -----------------------------------------------------------------------------------------------
-7. LINUX VERSION (0.5.0)
+7. LINUX VERSION (0.6.0)
 -----------------------------------------------------------------------------------------------
 Stack: C# on .NET 10 (LTS to Nov 2028), self-contained single-file linux-x64 binary, invariant
 globalization, startup hooks disabled. Window: GTK 3 + WebKitGTK through plain P/Invoke (function
@@ -597,7 +600,7 @@ Please respect:
 - Never suggest committing the Android signing key, real names or emails.
 
 Open questions (no next step agreed yet):
-1. Scheduled or reminded backups (no background work: offline, nothing runs while locked).
+1. Backup reminders on Android too (desktop has them since 0.13.0 / 0.6.0).
 2. Linux TPM support (tpm2-tss or /dev/tpmrm0 directly) to match Windows' hardware-bound vaults.
 3. Android: StrongBox and setUnlockedDeviceRequired for the Keystore key (needs a migration).
 4. Sharing the core between Windows and Linux (one C# library) vs the current separate copies, or a
