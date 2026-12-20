@@ -405,7 +405,13 @@ static class Tests
             Check(!Json.Bool(Call(v, h, "getImage", mids[0]), "ok") && v.ReadMediaAsync(imgId).Result == null, "Vault: a clip can't be read as a picture or a picture as a clip");
         }
 
+        string imgFile = Path.Combine(dir, "images", imgId + ".bin");
+        byte[] imgBefore = File.ReadAllBytes(imgFile), logBefore = File.ReadAllBytes(Path.Combine(dir, "logmain.bin"));
         Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"7305918264\"}"), "ok"), "Vault: PIN changed");
+        Check(!Bytes.Equal(File.ReadAllBytes(imgFile), imgBefore) && !Bytes.Equal(File.ReadAllBytes(Path.Combine(dir, "logmain.bin")), logBefore)
+            && Json.Str(Call(v, h, "getImage", imgId), "data", "").StartsWith("data:image/png;base64,iVBOR") && (mids.Count < 1 || v.ReadMediaAsync(mids[0]).Result != null)
+            && Json.Str(Call(v, h, "getLog"), "log", "").Contains("Unlocked") && Directory.GetFiles(Path.Combine(dir, "images"), "*.new").Length == 0,
+            "Vault: changing the PIN re-encrypts pictures, clips and the log under a new data key; all still read back, no leftovers");
         string key2 = TpmKeyOf(vf);
         Check(key2 != key1 && !TpmKeyExists(key1) && TpmKeyExists(key2), "Vault: changing the PIN makes a new TPM key and deletes the old one");
         pin = "7305918264";
