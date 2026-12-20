@@ -68,6 +68,7 @@ namespace LocalNote
         public readonly string Dir;
         readonly string file, tmp, imgDir, mainLogFile, logFile, logKeyFile, prefsFile, transferDir, duressFile;
         string transferFile, restorePath;
+        bool transferIsBackup, restoredBackup;
         Transfer.Header restoreHeader;
         readonly BlockingCollection<Action> queue = new BlockingCollection<Action>();
         byte[] logKey;
@@ -677,7 +678,7 @@ namespace LocalNote
 
         // ---------------------------------------------------------------- transfer to another device
 
-        static string TransferName() { return "Private Notes transfer " + DateTime.Now.ToString("yyyy-MM-dd HHmm") + ".pnt"; }
+        string TransferName() { return (transferIsBackup ? "LocalNote backup " : "Private Notes transfer ") + DateTime.Now.ToString("yyyy-MM-dd HHmm") + ".pnt"; }
 
         IEnumerable<string> ImageFiles()
         {
@@ -686,22 +687,25 @@ namespace LocalNote
         }
 
         /// <summary>
-        /// Checks the PIN again, then writes everything into one encrypted transfer file. arg: {"pin":"…","code":true} (or just the PIN).
+        /// Checks the PIN again, then writes everything into one encrypted transfer file. arg: {"pin":"…","code":true,"backup":false} (or just the PIN).
         /// With code, a new transfer code is mixed into the key and returned once for the page to show; it isn't kept anywhere.
+        /// A backup also carries the videos and sounds and uses the heavy no-TPM KDF (it sits on a stick for months, and only PCs open it).
+        /// The file is read back and checked before it's offered.
         /// </summary>
         JObj PrepareTransfer(string arg)
         {
             if (box == null) return JObj.Err("locked");
-            string pin = arg; bool useCode = false;
-            if (arg.StartsWith("{")) { var a = Json.Obj(arg); pin = Json.Str(a, "pin"); useCode = Json.Bool(a, "code"); }
+            string pin = arg; bool useCode = false, backup = false;
+            if (arg.StartsWith("{")) { var a = Json.Obj(arg); pin = Json.Str(a, "pin"); useCode = Json.Bool(a, "code"); backup = Json.Bool(a, "backup"); }
             var v = Verify(pin);
             if (!v.IsOk) return v;
             Parsed p = Parse(File.ReadAllBytes(file));
             if (p.Kdf.Legacy) return JObj.Err("upgrade_first");
             byte[] plain = Key(k => DecryptBody(k, p));
-            var all = ImageFiles().ToList();
-            var ids = all.Where(f => !IsMedia(f)).Select(f => Path.GetFileNameWithoutExtension(f)).ToList(); // the phone app shows pictures only: clips stay here
+            var all = ImageFiles().ToLookup(IsMedia, f => Path.GetFileNameWithoutExtension(f));
+            var ids = all[false].ToList(); var clips = all[true].ToList(); // the phone app shows pictures only: a transfer leaves clips here
             var meta = new JObj().Put("device", Device()).Put("created", NowMs()).Put("app", "1.3").Put("theme", ThemePref()).Put("images", ids.Count);
+            if (backup) meta.Put("backup", true).Put("media", clips.Count);
             string code = useCode ? Transfer.NewCode() : null;
             DeleteTransferFiles();
             Directory.CreateDirectory(transferDir);
@@ -709,12 +713,35 @@ namespace LocalNote
             try
             {
                 using (var fs = new FileStream(output, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16))
-                    Transfer.Write(fs, pin, code, Transfer.ARGON_TRANSFER, meta.ToString(), Encoding.UTF8.GetString(plain), Json.Write(AllLog()), ids, ReadImage);
+                    Transfer.Write(fs, pin, code, backup ? ARGON_NO_TPM : Transfer.ARGON_TRANSFER, meta.ToString(), Encoding.UTF8.GetString(plain), Json.Write(AllLog()), ids, ReadImage,
+                        backup ? clips : null, id => ReadBlob(id, MEDIA_MAGIC));
+                var check = new CountSink();
+                using (var fs = File.OpenRead(output)) Transfer.Read(new BufferedStream(fs, 1 << 16), pin, code, check);
+                if (!check.HasData || check.Images != ids.Count || check.Clips != (backup ? clips.Count : 0)) throw new IOException("the file didn't read back");
             }
+            catch { DeleteTransferFiles(); throw; } // no half-written file left behind (a full disk, an unreadable picture)
             finally { Bytes.Wipe(plain); }
-            transferFile = output;
-            Log(code == null ? "Transfer file created" : "Transfer file created (with a transfer code)");
-            return JObj.Ok().Put("bytes", new FileInfo(output).Length).Put("images", ids.Count).Put("media", all.Count - ids.Count).Put("code", code == null ? "" : Transfer.FormatCode(code));
+            transferFile = output; transferIsBackup = backup;
+            Log((backup ? "Backup created" : "Transfer file created") + (code == null ? "" : backup ? " (with a backup code)" : " (with a transfer code)"));
+            return JObj.Ok().Put("bytes", new FileInfo(output).Length).Put("images", ids.Count).Put("media", backup ? 0 : clips.Count).Put("clips", backup ? clips.Count : 0)
+                .Put("code", code == null ? "" : Transfer.FormatCode(code));
+        }
+
+        sealed class CountSink : Transfer.ISink
+        {
+            public bool HasData; public int Images, Clips;
+            public void Meta(string json) { }
+            public void Data(string json) { HasData = true; }
+            public void Log(string json) { }
+            public void Image(string id, byte[] bytes) { Images++; }
+            public void Media(string id, byte[] bytes) { Clips++; }
+        }
+
+        static bool SameFile(string a, string b)
+        {
+            using (var sha = SHA256.Create())
+            using (var fa = File.OpenRead(a)) using (var fb = File.OpenRead(b))
+                return Bytes.Equal(sha.ComputeHash(fa), sha.ComputeHash(fb));
         }
 
         /// <summary>Saves the transfer file and a copy of this app into a folder the person picked (USB stick, another drive…).</summary>
@@ -726,10 +753,12 @@ namespace LocalNote
                 try
                 {
                     if (box == null || transferFile == null) throw new IOException("nothing to save");
-                    File.Copy(transferFile, Path.Combine(dir, TransferName()), true);
+                    string dest = Path.Combine(dir, TransferName());
+                    File.Copy(transferFile, dest, true);
+                    if (!SameFile(transferFile, dest)) throw new IOException("the saved copy differs"); // a failing stick
                     File.Copy(AppGuard.ExePath, Path.Combine(dir, "LocalNote"), true); // the Linux program; on a FAT stick it loses its run permission: chmod +x after copying
                     ok = true;
-                    Log("Transfer files saved to a folder");
+                    Log(transferIsBackup ? "Backup saved to a folder" : "Transfer files saved to a folder");
                 }
                 catch { ok = false; }
                 host.Notify("__transferSaved", ok);
@@ -761,11 +790,13 @@ namespace LocalNote
             readonly Vault vault;
             public string MetaJson, DataJson, LogJson;
             public readonly List<string> Stored = new List<string>();
+            public int Clips;
             public RestoreSink(Vault v) { vault = v; }
             public void Meta(string json) { MetaJson = json; }
             public void Data(string json) { DataJson = json; }
             public void Log(string json) { LogJson = json; }
             public void Image(string id, byte[] bytes) { if (!ValidImageId(id)) return; vault.StoreImage(id, bytes); Stored.Add(id); }
+            public void Media(string id, byte[] bytes) { if (!ValidImageId(id)) return; vault.StoreBlob(id, bytes, MEDIA_MAGIC); Stored.Add(id); Clips++; }
         }
 
         /// <summary>arg: {"pin":"…","code":"…"} (or just the PIN, for a file without a code).</summary>
@@ -782,7 +813,7 @@ namespace LocalNote
             JObj r = RestoreFrom(input, pin, code);
             if (!r.IsOk) return r;
             bool deleted = false;
-            try { File.Delete(restorePath); deleted = !File.Exists(restorePath); } catch { }
+            if (!restoredBackup) try { File.Delete(restorePath); deleted = !File.Exists(restorePath); } catch { } // a backup is kept: it's the person's copy
             restorePath = null; restoreHeader = null;
             return r.Put("deleted", deleted);
         }
@@ -821,17 +852,19 @@ namespace LocalNote
             }
             finally { Bytes.Wipe(key); }
             string from = "another device";
+            restoredBackup = false;
             try
             {
                 var m = Json.Obj(sink.MetaJson ?? "{}");
                 from = Json.Str(m, "device", from);
+                restoredBackup = Json.Bool(m, "backup");
                 string theme = Json.Str(m, "theme", "");
                 if (theme == "light" || theme == "dark" || theme == "system") { var pr = Prefs(); pr["theme"] = theme; SavePrefs(pr); host.ThemeChanged(theme); }
             }
             catch { }
             try { WriteMainLog(sink.LogJson == null ? new List<object>() : ((object[])Json.Parse(sink.LogJson)).ToList()); } catch { } // the key box is set by Create above
-            Log("Restored from a transfer (from " + from + ")");
-            return JObj.Ok().Put("data", sink.DataJson).Put("from", from).Put("images", sink.Stored.Count);
+            Log((restoredBackup ? "Restored from a backup (made on " : "Restored from a transfer (from ") + from + ")");
+            return JObj.Ok().Put("data", sink.DataJson).Put("from", from).Put("images", sink.Stored.Count - sink.Clips).Put("media", sink.Clips).Put("backup", restoredBackup);
         }
 
         /// <summary>Deletes every note, image, the log and the TPM keys. Used by Erase and by deleting the app.</summary>

@@ -391,7 +391,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
 <section id="transfer" class="screen">
   <header class="topbar" id="xferBar">
     <button class="tb-btn" id="xferBack" aria-label="Back"></button>
-    <div class="tb-title"><span class="t">Transfer to another device</span></div>
+    <div class="tb-title"><span class="t" id="xferTitle">Transfer to another device</span></div>
   </header>
   <div class="scroll"><div class="set-wrap xf" id="xferBody"></div></div>
 </section>
@@ -420,6 +420,7 @@ mark{background:rgba(255,212,0,.35); color:inherit; border-radius:2px; padding:0
       <div class="group">
         <button class="set-row" id="importRow"><span data-ic="download"></span><div class="set-main"><div class="set-t">Import from Samsung Notes</div><div class="set-d">Word (.docx) or Text (.txt) files</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="transferRow"><span data-ic="usb"></span><div class="set-main"><div class="set-t">Transfer to another device</div><div class="set-d">To an Android phone over USB, or to another computer</div></div><span data-ic="chev"></span></button>
+        <button class="set-row" id="backupRow"><span data-ic="shield"></span><div class="set-main"><div class="set-t">Back up everything</div><div class="set-d">One encrypted file with pages, images, videos and sounds</div></div><span data-ic="chev"></span></button>
         <button class="set-row" id="exportAllRow"><span data-ic="upload"></span><div class="set-main"><div class="set-t">Export all pages</div><div class="set-d">Text, PDF, Word or Google Docs</div></div><span data-ic="chev"></span></button>
       </div>
       <div class="label">Storage</div>
@@ -910,7 +911,7 @@ function startChangePin() {
 function chooseTransferFile() {
   sheet([
     { icon: 'usb', label: 'Find it on a connected phone', onClick: findOnPhone },
-    { icon: 'download', label: 'Choose the .pnt file', onClick: () => { S.pntFromPhone = false; try { Bridge.pickTransfer(); } catch (e) { toast("Couldn't open your files"); } } }
+    { icon: 'download', label: 'Choose the .pnt file (transfer or backup)', onClick: () => { S.pntFromPhone = false; try { Bridge.pickTransfer(); } catch (e) { toast("Couldn't open your files"); } } }
   ], { title: 'Restore from another device' });
 }
 async function findOnPhone() {
@@ -938,8 +939,8 @@ window.__transferPicked = json => {
       Pad.msg('Restoring your notes… this can take a moment', false, true);
       let code = null;
       if (r.code) { // made with a transfer code: ask for it too
-        code = await dialog({ title: 'Transfer code', message: 'This file was made with a one-time transfer code. Enter the code your other device showed when it made the file.', prompt: { placeholder: 'XXXX-XXXX-XXXX-XXXX' }, confirm: 'Restore' });
-        if (!code) return { error: 'The transfer code is needed to open this file.' };
+        code = await dialog({ title: 'Transfer or backup code', message: 'This file was made with a one-time code. Enter the code that was shown when the file was made.', prompt: { placeholder: 'XXXX-XXXX-XXXX-XXXX' }, confirm: 'Restore' });
+        if (!code) return { error: 'The code is needed to open this file.' };
         Pad.msg('Restoring your notes… this can take a moment', false, true);
       }
       const res = await api('restoreTransfer', { pin, code });
@@ -948,13 +949,14 @@ window.__transferPicked = json => {
         S.pinLength = r.pinLength;
         S.theme = Bridge.getTheme() || S.theme; applyTheme();
         openVault(data || {});
-        dialog({ title: 'Welcome back', message: 'Your notes' + (res.images ? ' and ' + res.images + (res.images === 1 ? ' image' : ' images') : '') + ' were restored from ' + res.from + '. ' +
-          (res.deleted ? 'The transfer file was deleted.' : 'Please delete the transfer file: it is no longer needed.') +
-          (S.pntFromPhone ? ' It’s still in the phone’s Download folder too: delete it there, because anyone who gets a copy can try to guess your PIN.' : ''), confirm: 'OK', cancel: null });
+        const got = [res.images ? res.images + (res.images === 1 ? ' image' : ' images') : '', res.media ? res.media + (res.media === 1 ? ' video or sound' : ' videos and sounds') : ''].filter(Boolean);
+        dialog({ title: 'Welcome back', message: 'Your notes' + (got.length ? ' and ' + got.join(' and ') : '') + ' were restored from ' + (res.backup ? 'a backup made on ' : '') + res.from + '. ' +
+          (res.backup ? 'The backup file was kept: keep it somewhere safe.' : res.deleted ? 'The transfer file was deleted.' : 'Please delete the transfer file: it is no longer needed.') +
+          (S.pntFromPhone && !res.backup ? ' It’s still in the phone’s Download folder too: delete it there, because anyone who gets a copy can try to guess your PIN.' : ''), confirm: 'OK', cancel: null });
         return;
       }
-      if (res.error === 'bad_code') return { error: 'That isn’t a transfer code: it has 16 letters and digits, like ABCD-EFGH-JKMN-PQRS.' };
-      if (res.error === 'wrong_pin' && r.code) return { error: 'Incorrect PIN or transfer code.' };
+      if (res.error === 'bad_code') return { error: 'That isn’t a valid code: it has 16 letters and digits, like ABCD-EFGH-JKMN-PQRS.' };
+      if (res.error === 'wrong_pin' && r.code) return { error: 'Incorrect PIN or code.' };
       if (res.error === 'wrong_pin') return { error: 'Incorrect PIN. Use the PIN from your other device.' };
       if (res.error === 'damaged') return { error: 'The transfer file is damaged or incomplete. Copy it again from your other device.' };
       if (res.error === 'exists') { startUnlock(0); return; }
@@ -2555,9 +2557,10 @@ const XFER_ERRORS = {
   no_package: 'The transfer file has expired. Start the transfer again.',
   locked: 'LocalNote locked itself. Start the transfer again.'
 };
-function startTransfer() {
+function startTransfer(backup) {
   closeAllOverlays();
-  S.xfer = { step: 'intro', useCode: true };
+  S.xfer = { step: 'intro', useCode: !backup, backup };
+  $('#xferTitle').textContent = backup ? 'Back up everything' : 'Transfer to another device';
   renderTransfer();
   showScreen('transfer', true);
 }
@@ -2572,15 +2575,15 @@ function transferPin() {
   showScreen('lock', true);
   lockFoot('');
   Pad.set({
-    title: 'Enter your PIN', sub: 'To create the encrypted transfer file. The other device will need this same PIN.', len: S.pinLength,
+    title: 'Enter your PIN', sub: S.xfer.backup ? 'To create the encrypted backup. It will open with this PIN.' : 'To create the encrypted transfer file. The other device will need this same PIN.', len: S.pinLength,
     onCancel: () => { Pad.clearLockout(); showScreen('transfer', true); },
     onEnter: async pin => {
-      Pad.msg('Encrypting your notes and images…', false, true);
+      const backup = !!S.xfer.backup, useCode = !!S.xfer.useCode;
+      Pad.msg(backup ? 'Encrypting and checking everything… this can take a while' : 'Encrypting your notes and images…', false, true);
       flush();
-      const useCode = !!S.xfer.useCode;
-      const r = await api('prepareTransfer', { pin, code: useCode });
+      const r = await api('prepareTransfer', { pin, code: useCode, backup });
       if (!r.ok) return authError(r);
-      S.xfer = { step: 'connect', bytes: r.bytes, images: r.images, code: r.code || '', useCode };
+      S.xfer = { step: 'connect', bytes: r.bytes, images: r.images, clips: r.clips, code: r.code || '', useCode, backup };
       if (r.media) toast(r.media + (r.media === 1 ? ' video or sound stays' : ' videos and sounds stay') + ' on this computer: the phone app shows pictures only');
       try { Bridge.setTransferMode(true); } catch (e) {}
       renderTransfer();
@@ -2618,6 +2621,7 @@ function renderTransfer() {
     h('div', { text: 'Enter it on the other device together with your PIN. Write it down now: it isn’t saved anywhere, and the file can’t be opened without it.', style: 'margin-top:6px' }))] : [];
   if (!x) return;
   body.textContent = '';
+  if (x.backup) return renderBackup(x, body);
   const li = (...k) => h('li', {}, ...k);
   const b = t => h('b', { text: t });
   if (x.step === 'intro') {
@@ -2667,6 +2671,47 @@ function renderTransfer() {
         li('An Android phone: put the .pnt file in the phone’s Download folder, then in LocalNote tap ', b('Restore from another phone'), '.')),
       h('div', { class: 'box info', text: 'Your notes are still on this computer. If you no longer need them here, use Erase all notes in Settings once the other device is set up.' }),
       ...codeBoxes(),
+      h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: endTransfer }, 'Done')));
+  }
+}
+function renderBackup(x, body) {
+  const li = (...k) => h('li', {}, ...k), b = t => h('b', { text: t });
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  // The backup code: shown here only, never stored.
+  const codeBox = () => x.code ? [h('div', { class: 'box ok' }, b('Backup code: '),
+    h('span', { text: x.code, style: 'font-family:ui-monospace,Consolas,monospace;font-size:1.15em;letter-spacing:.06em;white-space:nowrap;user-select:all' }),
+    h('div', { text: 'Write it down and keep it apart from the backup. It isn’t saved anywhere: without it and your PIN, the backup can’t be opened.', style: 'margin-top:6px' }))] : [];
+  if (x.step === 'intro') {
+    body.append(
+      h('div', { class: 'big-ic' }, icon('shield')),
+      h('h1', { text: 'Back up everything' }),
+      h('p', { class: 'lead', text: 'Saves all of LocalNote (pages, folders, images, videos, sounds and the activity log) as one encrypted file, with a copy of the app, to a folder you choose, like a USB stick or another drive.' }),
+      h('div', { class: 'box info' }, b('How it’s protected: '), 'AES-256 with your PIN, and the strongest protection against PIN guessing (Argon2id, 512 MB per guess). The file is read back and checked before it’s saved. Keep it somewhere safe: anyone with a copy can try to guess your PIN.'),
+      h('label', { style: 'display:flex;gap:10px;align-items:flex-start;margin:14px 2px;cursor:pointer' },
+        h('input', { type: 'checkbox', checked: x.useCode ? true : null, style: 'margin-top:3px;width:18px;height:18px;flex:none', onchange: e => { x.useCode = e.target.checked; } }),
+        h('span', {}, b('Add a backup code. '), 'A random code shown once, needed together with your PIN, so a stolen backup can’t be cracked by guessing PINs. If you lose the code, the backup is lost too.')),
+      h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: transferPin }, 'Continue')));
+  } else if (x.step === 'connect') {
+    body.append(
+      h('div', { class: 'big-ic' }, icon('shield')),
+      h('h1', { text: 'Backup ready' }),
+      h('div', { class: 'box ok' }, b('Encrypted and checked: '), fmtSize(x.bytes) + (x.images ? ' · ' + plural(x.images, 'image', 'images') : '') + (x.clips ? ' · ' + plural(x.clips, 'video or sound', 'videos and sounds') : '') + '.'),
+      ...codeBox(),
+      ...(x.error ? [h('div', { class: 'box err', text: x.error })] : []),
+      h('div', { class: 'acts' },
+        h('button', { class: 'btn primary', disabled: x.busy ? true : null, onclick: saveCopy }, x.busy ? h('span', { class: 'spin', style: 'border-top-color:#fff' }) : icon('download'), x.busy ? 'Saving…' : 'Save the backup to a folder')),
+      h('p', { class: 'note-foot', text: 'Saving writes two files: the encrypted backup and the LocalNote program, to restore it with. A USB stick works well.' }));
+  } else if (x.step === 'done') {
+    body.append(
+      h('div', { class: 'big-ic good' }, icon('done')),
+      h('h1', { text: 'Backup saved' }),
+      h('p', { class: 'lead', text: 'Two files were saved and checked: the LocalNote program and the encrypted backup (LocalNote backup ….pnt).' }),
+      h('div', { class: 'label', text: 'To restore it' }),
+      h('ol', { class: 'steps' },
+        li('On a computer where LocalNote has no notes yet (or after Erase all notes), run ', b('LocalNote'), ' and click ', b('Restore from another device'), '.'),
+        li('Choose the backup file and enter your PIN' + (x.code ? ' and the backup code' : '') + '. The backup file is kept.')),
+      h('div', { class: 'box info', text: 'The backup opens with your PIN as it is today, even if you change it later. Videos and sounds come back with LocalNote 0.5 (Linux) or 0.12 (Windows) or newer.' }),
+      ...codeBox(),
       h('div', { class: 'acts' }, h('button', { class: 'btn primary', onclick: endTransfer }, 'Done')));
   }
 }
@@ -2859,7 +2904,8 @@ function boot() {
   $('#eraseRow').onclick = eraseFlow;
   $('#importRow').onclick = importHelp;
   $('#exportAllRow').onclick = () => exportMenu(sortNotes(S.data.notes), 'LocalNote');
-  $('#transferRow').onclick = startTransfer;
+  $('#transferRow').onclick = () => startTransfer(false);
+  $('#backupRow').onclick = () => startTransfer(true);
   $('#moveAppRow').onclick = moveAppFlow;
   $('#deleteAppRow').onclick = deleteAppFlow;
   $('#xferBack').onclick = endTransfer;

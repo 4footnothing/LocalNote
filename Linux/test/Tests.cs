@@ -86,6 +86,7 @@ static class Tests
         public string M, D, L; public readonly List<string> Img = new List<string>();
         public void Meta(string j) { M = j; } public void Data(string j) { D = j; } public void Log(string j) { L = j; }
         public void Image(string id, byte[] b) { Img.Add(id + " " + b.Length + " " + Sha(b)); }
+        public readonly List<string> Clips = new List<string>(); public void Media(string id, byte[] b) { Clips.Add(id + " " + Sha(b)); }
     }
 
     static void TransferInterop()
@@ -235,6 +236,24 @@ static class Tests
             && Directory.GetFiles(Path.Combine(rd, "images"), "*.new").Length == 0,
             "Rotation: after a crash mid-rotation, unlock completes it (a .new that opens moves in) or discards it (one that doesn't)");
 
+        // Backup: pictures and clips, under the heavy KDF, read back before it's offered; restoring it keeps the file.
+        string wav = Path.Combine(work, "voice.wav"); File.WriteAllBytes(wav, TestWav());
+        rv.AddMedia(new List<string> { wav });
+        Call(rv, rh, "status"); // one worker queue: the clip is stored when this returns
+        string clipId; lock (rh) clipId = System.Text.RegularExpressions.Regex.Match(string.Join("\n", rh.Events), "__mediaAdded \\[\\{\"id\":\"([0-9a-f]{16})").Groups[1].Value;
+        byte[] clip = rv.ReadMediaAsync(clipId).Result;
+        var bk = Call(rv, rh, "prepareTransfer", "{\"pin\":\"7305918264\",\"backup\":true}");
+        string bkFile = Path.Combine(work, "backup.pnt");
+        File.Copy(Path.Combine(rc, "transfer", "transfer.pnt"), bkFile);
+        Transfer.Header bh; using (var f = File.OpenRead(bkFile)) bh = Transfer.ReadHeader(f);
+        Check(Json.Bool(bk, "ok") && Json.Int(bk, "images", 0) == 2 && Json.Int(bk, "clips", 0) == 1 && bh.MemKiB == 512 * 1024 && Java("readpnt", bkFile, "7305918264").Contains("read ok"),
+            "Backup: two pictures and the clip, under the heavy KDF (512 MiB); the Android code still reads it, skipping the clip");
+        var bh2 = new FakeHost(); var bv = new Vault(bh2, Path.Combine(work, "restored"), Path.Combine(work, "restoredcache"));
+        bv.TransferPicked(bkFile); Call(bv, bh2, "status");
+        var br = Call(bv, bh2, "restoreTransfer", "7305918264");
+        Check(Json.Bool(br, "ok") && Json.Bool(br, "backup") && Json.Int(br, "images", 0) == 2 && Json.Int(br, "media", 0) == 1 && !Json.Bool(br, "deleted") && File.Exists(bkFile)
+            && clip != null && Bytes.Equal(bv.ReadMediaAsync(clipId).Result ?? new byte[0], clip), "Backup: restores the pictures and the clip on another computer, and keeps the backup file");
+
         Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"7305918264\"}"), "ok"), "Vault: PIN changed");
         pin = "7305918264";
         var prep = Call(v, h, "prepareTransfer", pin);
@@ -260,6 +279,9 @@ static class Tests
         Call(v, h, "lock");
         Check(Json.Str(Call(v, h, "unlock", "1112223334"), "error") == "reset" && !File.Exists(vf), "Vault: the emergency erase PIN erases everything");
     }
+
+    static byte[] A(string s) { return Encoding.ASCII.GetBytes(s); }
+    static byte[] TestWav() { return Bytes.Concat(A("RIFF"), BitConverter.GetBytes(4 + 24 + 30 + 16), A("WAVE"), A("fmt "), BitConverter.GetBytes(16), new byte[] { 1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x80, 0x3E, 0, 0, 2, 0, 16, 0 }, A("LIST"), BitConverter.GetBytes(22), A("INFOIART"), BitConverter.GetBytes(10), A("secret-ar\0"), A("data"), BitConverter.GetBytes(8), new byte[8]); }
 
     static void CleanStart()
     {
