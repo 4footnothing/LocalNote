@@ -12,6 +12,9 @@ namespace LocalNote
     ///   chunk  = final(1) | length(4) | AES-256-GCM ciphertext of up to 1 MiB
     ///            iv = noncePrefix | chunkIndex(4), associated data = header | chunkIndex(4) | final(1)
     /// Decrypted payload: "PNP1" then records kind(1) | nameLength(2) | name | dataLength(8) | data, ending with kind 0.
+    /// kdfType 2: key = Argon2id(PIN, salt). kdfType 3 (transfer code, 0.10.0 / Linux 0.3.0 / Android 1.7.0): key = Argon2id(PIN | 0x00 | code,
+    /// salt), where the code is 16 random Crockford base32 characters (80 bits) shown once on the sending device. Then a copy of the file
+    /// can't be guessed offline whatever the PIN; older versions reject such a file as "bad transfer header".
     /// </summary>
     static class Transfer
     {
@@ -23,22 +26,70 @@ namespace LocalNote
 
         public class WrongPin : IOException { public WrongPin() : base("wrong PIN") { } }
 
+        public const int KDF_ARGON2ID_CODE = 3;
+        /// <summary>Files without a code: heavier than the vault's 64 MiB (each offline guess costs more), still fine for phones (Android 1.3+ read the settings from the header).</summary>
+        public static readonly Kdf ARGON_TRANSFER = new Kdf(Vault.KDF_ARGON2ID, 4, 128 * 1024, 4, Vault.PIN_LENGTH);
+        const string CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; // Crockford base32: no I, L, O, U
+        const int CODE_LENGTH = 16;
+
+        /// <summary>A new transfer code: 16 characters, 5 random bits each (80 bits).</summary>
+        public static string NewCode()
+        {
+            var sb = new StringBuilder(CODE_LENGTH);
+            foreach (byte b in Rand.Bytes(CODE_LENGTH)) sb.Append(CODE_ALPHABET[b & 31]); // 256 is a multiple of 32: no bias
+            return sb.ToString();
+        }
+
+        /// <summary>Typed code → canonical form, forgiving case, spaces, dashes and O/0, I/L/1 mix-ups; null if it can't be a code.</summary>
+        public static string NormalizeCode(string s)
+        {
+            if (s == null) return null;
+            var sb = new StringBuilder();
+            foreach (char c0 in s.ToUpperInvariant())
+            {
+                char c = c0 == 'O' ? '0' : c0 == 'I' || c0 == 'L' ? '1' : c0;
+                if (c == ' ' || c == '-') continue;
+                if (CODE_ALPHABET.IndexOf(c) < 0) return null;
+                sb.Append(c);
+            }
+            return sb.Length == CODE_LENGTH ? sb.ToString() : null;
+        }
+
+        public static string FormatCode(string c) { return c.Substring(0, 4) + "-" + c.Substring(4, 4) + "-" + c.Substring(8, 4) + "-" + c.Substring(12, 4); }
+
+        static byte[] Key(string pin, string code, byte[] salt, Kdf kdf)
+        {
+            if (kdf.Type != KDF_ARGON2ID_CODE) return Vault.Derive(pin, salt, kdf);
+            if (code == null) throw new IOException("this transfer file needs its transfer code");
+            byte[] pw = Encoding.UTF8.GetBytes(pin + "\0" + code);
+            try { return Argon2.Hash(pw, salt, kdf.Iterations, kdf.MemKiB, kdf.Lanes, 32); }
+            finally { Bytes.Wipe(pw); }
+        }
+
         public interface ISink { void Meta(string json); void Data(string json); void Log(string json); void Image(string id, byte[] bytes); }
 
         public sealed class Header
         {
             public byte[] Raw; public int KdfType, PinLength, Iterations, MemKiB, Lanes; public byte[] Salt, NoncePrefix;
+            public bool NeedsCode { get { return KdfType == KDF_ARGON2ID_CODE; } }
             public Kdf Kdf { get { return new Kdf(KdfType, Iterations, MemKiB, Lanes, PinLength); } }
         }
 
         public static void Write(Stream output, string pin, Kdf kdf, string meta, string data, string log, IList<string> imageIds, Func<string, byte[]> images)
         {
+            Write(output, pin, null, kdf, meta, data, log, imageIds, images);
+        }
+
+        /// <summary>code: null for a PIN-only file, else a NewCode() (the file then needs PIN and code).</summary>
+        public static void Write(Stream output, string pin, string code, Kdf kdf, string meta, string data, string log, IList<string> imageIds, Func<string, byte[]> images)
+        {
+            if (code != null) kdf = new Kdf(KDF_ARGON2ID_CODE, kdf.Iterations, kdf.MemKiB, kdf.Lanes, kdf.PinLength);
             byte[] salt = Rand.Bytes(16), prefix = Rand.Bytes(8);
             var hb = new MemoryStream();
             hb.Write(MAGIC, 0, 4); hb.WriteByte(1); hb.WriteByte((byte)kdf.Type); hb.WriteByte((byte)kdf.PinLength);
             Bytes.PutInt(hb, kdf.Iterations); Bytes.PutInt(hb, kdf.MemKiB); hb.WriteByte((byte)kdf.Lanes); hb.Write(salt, 0, 16); hb.Write(prefix, 0, 8);
             byte[] header = hb.ToArray();
-            byte[] key = Vault.Derive(pin, salt, kdf);
+            byte[] key = Key(pin, code, salt, kdf);
             try
             {
                 output.Write(header, 0, header.Length);
@@ -121,15 +172,18 @@ namespace LocalNote
                 Raw = raw, KdfType = (sbyte)raw[5], PinLength = (sbyte)raw[6], Iterations = Bytes.GetInt(raw, 7), MemKiB = Bytes.GetInt(raw, 11), Lanes = (sbyte)raw[15],
                 Salt = Bytes.Slice(raw, 16, 16), NoncePrefix = Bytes.Slice(raw, 32, 8)
             };
-            if (h.KdfType != Vault.KDF_ARGON2ID || h.Iterations < 1 || h.Iterations > 20 || h.MemKiB < 8192 || h.MemKiB > 1 << 20
+            if ((h.KdfType != Vault.KDF_ARGON2ID && h.KdfType != KDF_ARGON2ID_CODE) || h.Iterations < 1 || h.Iterations > 20 || h.MemKiB < 8192 || h.MemKiB > 1 << 20
                 || h.Lanes < 1 || h.Lanes > 16 || h.PinLength < 4 || h.PinLength > 16) throw new IOException("bad transfer header");
             return h;
         }
 
-        public static void Read(Stream input, string pin, ISink sink)
+        public static void Read(Stream input, string pin, ISink sink) { Read(input, pin, null, sink); }
+
+        /// <summary>A wrong PIN or code shows up as WrongPin (the first chunk doesn't open).</summary>
+        public static void Read(Stream input, string pin, string code, ISink sink)
         {
             Header h = ReadHeader(input);
-            byte[] key = Vault.Derive(pin, h.Salt, h.Kdf);
+            byte[] key = Key(pin, code, h.Salt, h.Kdf);
             try
             {
                 var cr = new ChunkReader(input, key, h.Raw, h.NoncePrefix);

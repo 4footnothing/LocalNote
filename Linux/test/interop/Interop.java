@@ -25,16 +25,16 @@ public class Interop {
                 byte[] big = new byte[3 * 1024 * 1024 + 123]; new Random(7).nextBytes(big); // crosses chunk boundaries
                 imgs.put("ffeeddccbbaa9988", big);
                 try (OutputStream os = new BufferedOutputStream(new FileOutputStream(a[1]))) {
-                    Transfer.write(os, a[2], Vault.ARGON, new SecureRandom(), "{\"device\":\"Galaxy test · Android 14\",\"theme\":\"dark\"}",
+                    Transfer.write(os, a[2], a.length > 3 ? a[3] : null, Vault.ARGON, new SecureRandom(), "{\"device\":\"Galaxy test · Android 14\",\"theme\":\"dark\"}",
                         "{\"v\":1,\"notes\":[{\"id\":\"n1\",\"title\":\"From Android ✓\",\"html\":\"<div>héllo</div>\"}]}", "[{\"t\":1,\"e\":\"Unlocked\",\"d\":\"Galaxy\"}]",
                         new ArrayList<>(imgs.keySet()), imgs::get);
                 }
                 System.out.println("written");
                 break;
             }
-            case "readpnt": { // readpnt <in> <pin>
+            case "readpnt": { // readpnt <in> <pin> [code]
                 try (InputStream in = new BufferedInputStream(new FileInputStream(a[1]))) {
-                    Transfer.read(in, a[2], new Transfer.Sink() {
+                    Transfer.read(in, a[2], a.length > 3 ? Transfer.normalizeCode(a[3]) : null, new Transfer.Sink() {
                         public void meta(String j) { System.out.println("meta " + j); }
                         public void data(String j) { System.out.println("data " + j); }
                         public void log(String j) { System.out.println("log " + j); }

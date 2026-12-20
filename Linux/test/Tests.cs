@@ -107,6 +107,27 @@ static class Tests
         string got = Java("readpnt", fromLinux, "1357924680");
         Check(got.Contains("From Linux ✓") && got.Contains("image fedcba7305918264 2097157 " + Sha(big)) && got.Contains("read ok"), "Linux → Android: the Android code reads a Linux-made transfer file, images intact");
         Check(Java("readpnt", fromLinux, "0000000000") == "wrong pin", "Linux → Android: the Android code rejects a wrong PIN");
+
+        // Transfer code (kdfType 3): both directions, a wrong or missing code is refused, and typing is forgiving.
+        string code = Transfer.NewCode(), coded = Path.Combine(work, "coded.pnt");
+        using (var f = File.Create(coded))
+            Transfer.Write(f, "1357924680", code, Transfer.ARGON_TRANSFER, "{}", "{\"v\":1,\"notes\":[{\"title\":\"Coded ✓\"}]}", "[]", new List<string>(), id => null);
+        Transfer.Header ch; using (var f = File.OpenRead(coded)) ch = Transfer.ReadHeader(f);
+        Check(ch.NeedsCode && ch.MemKiB == 128 * 1024 && ch.Iterations == 4, "Transfer code: the header says a code is needed (Argon2id 128 MiB, t=4)");
+        string got2 = Java("readpnt", coded, "1357924680", code);
+        string other = Transfer.NewCode();
+        Check(got2.Contains("Coded ✓") && got2.Contains("read ok") && Java("readpnt", coded, "1357924680", other) == "wrong pin" && !Java("readpnt", coded, "1357924680").Contains("read ok"),
+            "Linux → Android: the Android code opens a coded file with PIN + code, not with a wrong code or the PIN alone");
+        string fromAndroidCoded = Path.Combine(work, "android-coded.pnt");
+        Java("writepnt", fromAndroidCoded, "2468013579", code);
+        var cs = new Sink();
+        using (var f = File.OpenRead(fromAndroidCoded)) Transfer.Read(f, "2468013579", Transfer.NormalizeCode(code.ToLowerInvariant().Insert(8, " - ")), cs);
+        bool wrongCode = false, noCode = false;
+        try { using (var f = File.OpenRead(fromAndroidCoded)) Transfer.Read(f, "2468013579", other, new Sink()); } catch (Transfer.WrongPin) { wrongCode = true; }
+        try { using (var f = File.OpenRead(fromAndroidCoded)) Transfer.Read(f, "2468013579", new Sink()); } catch (IOException e) { noCode = !(e is Transfer.WrongPin); }
+        Check(cs.D != null && cs.D.Contains("From Android ✓") && wrongCode && noCode, "Android → Linux: a coded Android file opens with PIN + code (typed in lowercase with spaces and a dash), not with a wrong code or none");
+        Check(Transfer.NormalizeCode("0123-4567-89ab-cde") == null && Transfer.NormalizeCode("OIL1-2345-6789-ABCD") == "0111234567 89ABCD".Replace(" ", "") && code.Length == 16 && code.All(c => "0123456789ABCDEFGHJKMNPQRSTVWXYZ".IndexOf(c) >= 0),
+            "Transfer code: 16 Crockford base32 characters; O/I/L read as 0/1; a 15-character code is refused");
     }
 
     static Dictionary<string, string> Sections(string text)
@@ -202,6 +223,13 @@ static class Tests
         var r = v2.RestoreFrom(File.OpenRead(pnt), pin);
         Check(r.IsOk && Json.Str(Call(v2, h2, "unlock", pin), "data", "").Contains("secret ✓"), "Transfer: restored on another computer, opens with the same PIN");
         Check(File.Exists(vf), "Transfer: the notes stay on the first computer too");
+
+        var pc = Call(v, h, "prepareTransfer", "{\"pin\":\"" + pin + "\",\"code\":true}");
+        string shown = Json.Str(pc, "code", "");
+        var v3 = new Vault(new FakeHost(), Path.Combine(work, "data3"), Path.Combine(work, "cache3"));
+        bool noCode = !v3.RestoreFrom(File.OpenRead(pnt), pin).IsOk;
+        var r3 = v3.RestoreFrom(File.OpenRead(pnt), pin, Transfer.NormalizeCode(shown));
+        Check(Json.Bool(pc, "ok") && shown.Length == 19 && shown[4] == (char)45 && noCode && r3.IsOk, "Transfer code: the vault makes a coded file and shows the code once (" + shown.Substring(0, 4) + "-…); it restores with PIN + code, not with the PIN alone");
 
         Check(Json.Bool(Call(v, h, "setDuress", "{\"pin\":\"" + pin + "\",\"duress\":\"1112223334\"}"), "ok"), "Vault: emergency erase PIN set");
         Call(v, h, "lock");
