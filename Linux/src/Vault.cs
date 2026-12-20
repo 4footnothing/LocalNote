@@ -432,6 +432,7 @@ namespace LocalNote
                 box = new KeyBox(key); header = p.Header;
             }
             finally { Bytes.Wipe(key); }
+            try { FinishRotation(); } catch { } // completes or discards a key rotation interrupted by a crash
             ResetFailures();
             if (p.Mode == MODE_PIN_ONLY && !p.Kdf.Legacy && Weaker(p.Kdf, ARGON_NO_TPM) && !Tpm.Available()) StrengthenNoTpm(pin, p);
             // Since the last unlock: when it was, and how many wrong PINs were entered. A PIN stolen and used shows up here.
@@ -472,6 +473,73 @@ namespace LocalNote
             {
                 try { if (File.Exists(bak)) AppGuard.DataWrite(Dir, () => { AppGuard.ReplaceFile(bak, file); AppGuard.ProtectFile(file); }); } catch { }
                 header = old.Header;
+            }
+        }
+
+        // ---------------------------------------------------------------- data-key rotation
+
+        /// <summary>
+        /// Gives the vault a new data key under the new PIN. Re-wrapping alone left the old key in place, so an old copy of
+        /// vault.bin plus the old PIN still opened the current pictures, log and notes (on Android and PIN-only vaults; with a TPM
+        /// the old TPM key is deleted). Crash-safe: every blob and the log are first written under the new key as "*.new" beside
+        /// the originals; vault.bin is then replaced in one rename (the switch); only then do the .new files move into place.
+        /// FinishRotation at each unlock completes or discards an interrupted rotation, whichever matches the key now in vault.bin.
+        /// </summary>
+        void RotateKey(string newPin, byte[] salt, byte[] plain)
+        {
+            byte[] newKey = Rand.Bytes(32);
+            bool switched = false;
+            try
+            {
+                DeleteTransferFiles(); // made under the old key
+                foreach (var f in ImageFiles())
+                {
+                    byte[] all = File.ReadAllBytes(f), magic = Bytes.Slice(all, 0, 4), aad = Bytes.Concat(magic, Encoding.ASCII.GetBytes(Path.GetFileNameWithoutExtension(f)));
+                    byte[] blob = Key(k => AesGcm.Decrypt(k, Bytes.Slice(all, 4, 12), aad, all, 16));
+                    byte[] iv = Rand.Bytes(12);
+                    try { Commit(f + ".new", Bytes.Concat(magic, iv, AesGcm.Encrypt(newKey, iv, aad, blob))); }
+                    finally { Bytes.Wipe(blob); }
+                }
+                WriteLogFile(mainLogFile + ".new", newKey, ReadMainLog());
+                byte[] newHeader = BuildHeader(salt, Wrap(newPin, salt, newKey)), bodyIv = Rand.Bytes(12);
+                Commit(file, Bytes.Concat(newHeader, bodyIv, AesGcm.Encrypt(newKey, bodyIv, newHeader, plain))); // the switch
+                switched = true;
+                header = newHeader;
+                box.Dispose(); box = new KeyBox(newKey);
+            }
+            catch
+            {
+                if (!switched) FinishRotation(); // the .new files don't open with the old key and are deleted; after the switch the next unlock completes it
+                throw;
+            }
+            finally { Bytes.Wipe(newKey); }
+            FinishRotation();
+        }
+
+        /// <summary>Moves into place every "*.new" file that opens with the current key and deletes the rest. Needs unlock.</summary>
+        void FinishRotation()
+        {
+            var pending = new List<string>();
+            if (Directory.Exists(imgDir)) pending.AddRange(Directory.GetFiles(imgDir, "*.bin.new"));
+            if (File.Exists(mainLogFile + ".new")) pending.Add(mainLogFile + ".new");
+            foreach (var nf in pending)
+            {
+                string target = nf.Substring(0, nf.Length - 4);
+                bool opens = false;
+                try
+                {
+                    byte[] all = File.ReadAllBytes(nf);
+                    bool isLog = nf == mainLogFile + ".new";
+                    byte[] aad = isLog ? LOG_MAGIC : Bytes.Concat(Bytes.Slice(all, 0, 4), Encoding.ASCII.GetBytes(Path.GetFileNameWithoutExtension(target)));
+                    if (all.Length >= 32 && (isLog || ValidImageId(Path.GetFileNameWithoutExtension(target))))
+                        opens = Key(k => { Bytes.Wipe(AesGcm.Decrypt(k, Bytes.Slice(all, 4, 12), aad, all, 16)); return true; });
+                }
+                catch { }
+                AppGuard.DataWrite(Dir, () =>
+                {
+                    if (opens) { AppGuard.ReplaceFile(nf, target); AppGuard.ProtectFile(target); }
+                    else try { File.Delete(nf); } catch { }
+                });
             }
         }
 
@@ -593,8 +661,12 @@ namespace LocalNote
             Parsed p = Parse(File.ReadAllBytes(file));
             byte[] plain = Key(k => DecryptBody(k, p));
             byte[] salt = Rand.Bytes(16);
-            header = BuildHeader(salt, Key(k => Wrap(newPin, salt, k)));
-            WriteBody(plain);
+            if (pinChanged) RotateKey(newPin, salt, plain); // a new PIN gets a new data key too
+            else
+            {
+                header = BuildHeader(salt, Key(k => Wrap(newPin, salt, k))); // same key (StrengthenNoTpm checks that)
+                WriteBody(plain);
+            }
             Bytes.Wipe(plain);
             string old = TpmKeyName(p);
             if (old != null) TryDeleteTpmKey(old);

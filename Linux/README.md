@@ -59,6 +59,7 @@ Same-user limits that remain: the program file is an ordinary file a program run
 
 ## Changes
 
+- **0.4.0, 20 December 2026** Changing your PIN now also gives the notes a new data key: pictures, videos, sounds, the activity log and the notes are re-encrypted under it, so an old copy of the vault file plus the old PIN no longer opens anything current. Crash-safe: the new copies are written beside the old ones, the vault file switches over in one step, and an interrupted change is completed or undone at the next unlock. Changing the PIN can take a moment with many pictures or clips.
 - **0.3.0, 20 December 2026** A one-time transfer code, on by default: a random 16-character code (80 bits) shown once when the transfer file is made and asked for, with the PIN, when it is restored. A copy of a coded file can't be cracked by guessing PINs. Typing it is forgiving (case, spaces, dashes, O/0 and I/1). Older versions can't open coded files, so the option can be turned off. Files without a code use heavier Argon2id (128 MiB, t=4). Readable by Windows 0.10.0 and Android 1.7.0 and newer.
 - **0.2.0, 20 December 2026** Clean start keeps only an allow-list of environment variables (0.1.0's block-list missed input-method,
   graphics-driver and character-set module paths), GTK's own input method, system-only GStreamer plugins, no core dumps from WebKit.

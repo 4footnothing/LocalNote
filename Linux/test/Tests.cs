@@ -210,6 +210,31 @@ static class Tests
         Check(Json.Str(Call(v, h, "unlock", pin), "data", "").Contains("secret ✓"), "Vault: saved notes survive lock/unlock");
         Check(Json.Str(Call(v, h, "getLog"), "log", "").Contains("Wrong PIN entered"), "Vault: the wrong PIN logged while locked is in the activity log");
 
+        // Data-key rotation: put two pictures in through a transfer from the Android code, keep a copy of vault.bin, change the PIN.
+        string rd = Path.Combine(work, "rot"), rc = Path.Combine(work, "rotcache"), apnt = Path.Combine(work, "rot.pnt");
+        Java("writepnt", apnt, pin);
+        var rh = new FakeHost(); var rv = new Vault(rh, rd, rc);
+        Check(rv.RestoreFrom(File.OpenRead(apnt), pin).IsOk && Json.Bool(Call(rv, rh, "unlock", pin), "ok"), "Rotation: a vault with two pictures (from an Android transfer file)");
+        string img = Path.Combine(rd, "images", "ffeeddccbbaa9988.bin"), copy = Path.Combine(work, "old-vault.bin");
+        File.Copy(Path.Combine(rd, "vault.bin"), copy);
+        byte[] imgBefore = File.ReadAllBytes(img);
+        Check(Json.Bool(Call(rv, rh, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"7305918264\"}"), "ok") && !Bytes.Equal(File.ReadAllBytes(img), imgBefore)
+            && Json.Bool(Call(rv, rh, "getImage", "ffeeddccbbaa9988"), "ok") && Json.Str(Call(rv, rh, "getLog"), "log", "").Contains("PIN changed"),
+            "Rotation: changing the PIN re-encrypts the pictures and the log; they still read back");
+        // The attack it stops: the old vault.bin and the old PIN, next to the current pictures.
+        string ad = Path.Combine(work, "attack"); Directory.CreateDirectory(Path.Combine(ad, "images"));
+        File.Copy(copy, Path.Combine(ad, "vault.bin")); File.Copy(img, Path.Combine(ad, "images", "ffeeddccbbaa9988.bin"));
+        var ah = new FakeHost(); var av = new Vault(ah, ad, Path.Combine(work, "attackcache"));
+        Check(Json.Bool(Call(av, ah, "unlock", pin), "ok") && !Json.Bool(Call(av, ah, "getImage", "ffeeddccbbaa9988"), "ok"),
+            "Rotation: an old vault.bin with the old PIN opens only its old notes, not the current pictures");
+        // A crash after the switch, before the .new files moved in: the next unlock finishes it. A stray .new from before a switch is dropped.
+        Call(rv, rh, "lock");
+        File.Copy(img, img + ".new"); File.WriteAllBytes(img, new byte[64]);
+        File.WriteAllBytes(Path.Combine(rd, "images", "00112233aabbccdd.bin.new"), Rand.Bytes(80));
+        Check(Json.Bool(Call(rv, rh, "unlock", "7305918264"), "ok") && Json.Bool(Call(rv, rh, "getImage", "ffeeddccbbaa9988"), "ok") && Json.Bool(Call(rv, rh, "getImage", "00112233aabbccdd"), "ok")
+            && Directory.GetFiles(Path.Combine(rd, "images"), "*.new").Length == 0,
+            "Rotation: after a crash mid-rotation, unlock completes it (a .new that opens moves in) or discards it (one that doesn't)");
+
         Check(Json.Bool(Call(v, h, "changePin", "{\"old\":\"" + pin + "\",\"pin\":\"7305918264\"}"), "ok"), "Vault: PIN changed");
         pin = "7305918264";
         var prep = Call(v, h, "prepareTransfer", pin);
