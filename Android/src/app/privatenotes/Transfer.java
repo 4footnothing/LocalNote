@@ -27,7 +27,8 @@ import javax.crypto.spec.SecretKeySpec;
  * and a missing final chunk (a cut-off file) is detected.
  *
  * Decrypted, the stream is "PNP1" followed by records: kind(1) | nameLength(2) | name | dataLength(8) | data,
- * ending with kind 0.
+ * ending with kind 0. Kind 5 (desktop backups) holds a video or sound clip: skipped here, the phone shows pictures only.
+ * A backup (1.9.0, Windows 0.12.0, Linux 0.5.0) is this file with "backup":true in its meta; the restore keeps it.
  */
 final class Transfer {
     static final byte[] MAGIC = {'P', 'N', 'T', '1'};
@@ -44,6 +45,8 @@ final class Transfer {
     static final int KDF_ARGON2ID_CODE = 3;
     /** Files without a code: heavier than the vault's 64 MiB, still fine for phones (1.3+ read the settings from the header). */
     static final Vault.Kdf ARGON_TRANSFER = new Vault.Kdf(Vault.KDF_ARGON2ID, 4, 128 * 1024, 4, Vault.PIN_LENGTH);
+    /** Backups (1.9.0): kept for months, so twice the transfer's work per guess, in the same memory a phone is known to manage. */
+    static final Vault.Kdf ARGON_BACKUP = new Vault.Kdf(Vault.KDF_ARGON2ID, 8, 128 * 1024, 4, Vault.PIN_LENGTH);
     private static final String CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; // Crockford base32: no I, L, O, U
     private static final int CODE_LENGTH = 16;
 
@@ -228,7 +231,12 @@ final class Transfer {
                 byte[] n = new byte[p.readUnsignedShort()];
                 p.readFully(n);
                 long size = p.readLong();
-                if (size < 0 || size > MAX_RECORD) throw new IOException("bad record");
+                if (size < 0) throw new IOException("bad record");
+                if (kind > KIND_IMAGE) { // unknown, e.g. a desktop backup's video/sound clips (kind 5, up to 128 MiB): skipped unread
+                    while (size > 0) { long k = p.skip(size); if (k <= 0) throw new IOException("the transfer file is incomplete"); size -= k; }
+                    continue;
+                }
+                if (size > MAX_RECORD) throw new IOException("bad record");
                 byte[] data = new byte[(int) size];
                 p.readFully(data);
                 String name = new String(n, StandardCharsets.UTF_8);
@@ -237,7 +245,6 @@ final class Transfer {
                     case KIND_DATA: sink.data(new String(data, StandardCharsets.UTF_8)); break;
                     case KIND_LOG: sink.log(new String(data, StandardCharsets.UTF_8)); break;
                     case KIND_IMAGE: sink.image(name, data); break;
-                    default: break; // unknown record from a newer version: skip
                 }
             }
             cr.expectEnd();

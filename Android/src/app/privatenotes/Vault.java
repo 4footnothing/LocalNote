@@ -94,6 +94,7 @@ public final class Vault {
     private final File duressFile;   // the emergency erase PIN's check value, if one is set
     private final File transferDir;
     private File transferFile;      // encrypted transfer package being sent from this phone
+    private boolean transferIsBackup, restoredBackup;
     private Uri restoreUri;          // transfer package picked on a new phone
     private Transfer.Header restoreHeader;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -587,15 +588,16 @@ public final class Vault {
     private static String apkName() { return "LocalNote (install).apk"; }
 
     private String transferName() {
-        return "Private Notes transfer " + new java.text.SimpleDateFormat("yyyy-MM-dd HHmm", Locale.ROOT).format(new java.util.Date()) + ".pnt";
+        return (transferIsBackup ? "LocalNote backup " : "Private Notes transfer ") + new java.text.SimpleDateFormat("yyyy-MM-dd HHmm", Locale.ROOT).format(new java.util.Date()) + ".pnt";
     }
 
     /** Checks the PIN again, then writes everything into one encrypted transfer file in the app's cache. */
-    /** arg: {"pin":"…","code":true} (or just the PIN). With code, a new transfer code is mixed into the key and returned once; it isn't kept. */
+    /** arg: {"pin":"…","code":true,"backup":false} (or just the PIN). With code, a new transfer code is mixed into the key and returned once; it isn't kept. */
+    /** A backup is the same file kept for later: heavier KDF, a different name, and the restore keeps it. Read back and checked before it's offered. */
     private JSONObject prepareTransfer(String arg) throws Exception {
         if (dataKey == null) return err("locked");
-        String pin = arg; boolean useCode = false;
-        if (arg.startsWith("{")) { JSONObject a = new JSONObject(arg); pin = a.optString("pin", ""); useCode = a.optBoolean("code"); }
+        String pin = arg; boolean useCode = false, backup = false;
+        if (arg.startsWith("{")) { JSONObject a = new JSONObject(arg); pin = a.optString("pin", ""); useCode = a.optBoolean("code"); backup = a.optBoolean("backup"); }
         String code = useCode ? Transfer.newCode(random) : null;
         JSONObject v = verify(pin);
         if (!v.optBoolean("ok")) return v;
@@ -610,19 +612,40 @@ public final class Vault {
         }
         JSONObject meta = new JSONObject().put("device", device()).put("created", System.currentTimeMillis())
                 .put("app", "1.3").put("theme", themePref()).put("images", ids.size());
+        if (backup) meta.put("backup", true);
         deleteTransferFiles();
         //noinspection ResultOfMethodCallIgnored
         transferDir.mkdirs();
         File out = new File(transferDir, "transfer.pnt");
-        BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(out), 1 << 16);
         try {
-            Transfer.write(os, pin, code, Transfer.ARGON_TRANSFER, random, meta.toString(), new String(plain, StandardCharsets.UTF_8), allLog().toString(), ids, this::readImage);
+            BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(out), 1 << 16);
+            try {
+                Transfer.write(os, pin, code, backup ? Transfer.ARGON_BACKUP : Transfer.ARGON_TRANSFER, random, meta.toString(), new String(plain, StandardCharsets.UTF_8), allLog().toString(), ids, this::readImage);
+            } finally {
+                os.close();
+            }
+            final int[] count = new int[2]; // [notes, images]
+            InputStream in = new BufferedInputStream(new FileInputStream(out), 1 << 16);
+            try {
+                Transfer.read(in, pin, code, new Transfer.Sink() {
+                    public void meta(String json) { }
+                    public void data(String json) { count[0]++; }
+                    public void log(String json) { }
+                    public void image(String id, byte[] bytes) { count[1]++; }
+                });
+            } finally {
+                in.close();
+            }
+            if (count[0] != 1 || count[1] != ids.size()) throw new IOException("the file didn't read back");
+        } catch (Exception e) {
+            deleteTransferFiles(); // no half-written file left behind (full storage, an unreadable picture)
+            throw e;
         } finally {
-            os.close();
             Arrays.fill(plain, (byte) 0);
         }
         transferFile = out;
-        log(code == null ? "Transfer file created" : "Transfer file created (with a transfer code)");
+        transferIsBackup = backup;
+        log((backup ? "Backup created" : "Transfer file created") + (code == null ? "" : backup ? " (with a backup code)" : " (with a transfer code)"));
         return ok().put("bytes", out.length()).put("images", ids.size()).put("code", code == null ? "" : Transfer.formatCode(code));
     }
 
@@ -635,14 +658,34 @@ public final class Vault {
                 if (dataKey == null || transferFile == null) throw new IOException("nothing to save");
                 Uri dir = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
                 copyTo(cr, DocumentsContract.createDocument(cr, dir, "application/vnd.android.package-archive", apkName()), apkFile());
-                copyTo(cr, DocumentsContract.createDocument(cr, dir, "application/octet-stream", transferName()), transferFile);
+                Uri doc = DocumentsContract.createDocument(cr, dir, "application/octet-stream", transferName());
+                copyTo(cr, doc, transferFile);
+                if (!sameBytes(cr, doc, transferFile)) throw new IOException("the saved copy differs"); // a failing card or stick
                 ok = true;
-                log("Transfer files saved to a folder");
+                log(transferIsBackup ? "Backup saved to a folder" : "Transfer files saved to a folder");
             } catch (Exception e) {
                 ok = false;
             }
             activity.notify("__transferSaved", String.valueOf(ok));
         });
+    }
+
+    private static boolean sameBytes(ContentResolver cr, Uri doc, File f) throws Exception {
+        InputStream a = cr.openInputStream(doc);
+        if (a == null) return false;
+        try (InputStream b = new FileInputStream(f)) {
+            return MessageDigest.isEqual(sha256(a), sha256(b));
+        } finally {
+            a.close();
+        }
+    }
+
+    private static byte[] sha256(InputStream in) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[1 << 16];
+        int n;
+        while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        return md.digest();
     }
 
     private static void copyTo(ContentResolver cr, Uri target, File src) throws IOException {
@@ -704,13 +747,15 @@ public final class Vault {
         if (restoreUri == null || restoreHeader == null) return err("no_file");
         if (pin == null || !pin.matches("\\d+") || pin.length() != restoreHeader.pinLength) return err("bad_pin");
         if (restoreHeader.needsCode() && (code = Transfer.normalizeCode(code)) == null) return err("bad_code");
+        // A desktop backup asks for 512 MiB per guess: refuse cleanly rather than run out of memory (an Error the restore wouldn't catch).
+        if (restoreHeader.memKiB * 1024L + (96L << 20) > Runtime.getRuntime().maxMemory()) return err("too_heavy");
         ContentResolver cr = activity.getContentResolver();
         InputStream in = cr.openInputStream(restoreUri);
         if (in == null) return err("no_file");
         JSONObject r = restoreFrom(in, pin, code);
         if (!r.optBoolean("ok")) return r;
         boolean deleted = false;
-        try { deleted = DocumentsContract.deleteDocument(cr, restoreUri); } catch (Exception ignored) { }
+        if (!restoredBackup) try { deleted = DocumentsContract.deleteDocument(cr, restoreUri); } catch (Exception ignored) { } // a backup is kept: it's the person's copy
         restoreUri = null;
         restoreHeader = null;
         return r.put("deleted", deleted);
@@ -746,9 +791,11 @@ public final class Vault {
         create(pin, sink.data.getBytes(StandardCharsets.UTF_8), key, null);
         Arrays.fill(key, (byte) 0);
         String from = "another phone";
+        restoredBackup = false;
         try {
             JSONObject m = new JSONObject(sink.meta == null ? "{}" : sink.meta);
             from = m.optString("device", from);
+            restoredBackup = m.optBoolean("backup");
             String theme = m.optString("theme", "");
             if (theme.equals("light") || theme.equals("dark") || theme.equals("system")) setTheme(theme);
         } catch (Exception ignored) { }
@@ -756,8 +803,8 @@ public final class Vault {
             JSONArray old = sink.log == null ? new JSONArray() : new JSONArray(sink.log);
             writeMainLog(old); // create() above left the vault unlocked
         } catch (Exception ignored) { }
-        log("Restored from a transfer (from " + from + ")");
-        return ok().put("data", sink.data).put("from", from).put("images", sink.stored.size());
+        log((restoredBackup ? "Restored from a backup (made on " : "Restored from a transfer (from ") + from + ")");
+        return ok().put("data", sink.data).put("from", from).put("images", sink.stored.size()).put("backup", restoredBackup);
     }
 
     private void erase() {
