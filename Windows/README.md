@@ -8,6 +8,7 @@ It uses the same page, the same encryption (AES-256-GCM, Argon2id t=3 / 64 MiB /
 ```powershell
 .\build.ps1          # downloads the C# compiler + WebView2 SDK from nuget.org on first run (checked against pinned SHA-512s)
 .\build.ps1 -E2E     # test-only build in out\e2e\: page readable by UI Automation, never use it for real notes
+.\update.ps1 -Sha256 <hash>   # puts out\LocalNote.exe in place of your installed copy, keeping its protection (close LocalNote first)
 ```
 
 UI tests drive the test build with `test\ui.ps1` (`Install-App`, `Enter-Pin`, `Click`, `Remove-App`). The normal build hides its page from UI Automation, so it can't be scripted.
@@ -76,6 +77,14 @@ A copy of the exe never carries notes. Opening a copy says so.
 ## Changes
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag (`windows-a.b.c` since 0.8.1) and a GitHub release.
+
+**0.9.0, 20 December 2026** (from three outside reviews; F40–F41 in SECURITY.md)
+- The app's threads are shielded like its processes (F40): before, any program running as you could suspend a thread of the app or of WebView2 and change its registers, enough to run code inside the shielded app. The watchdog also watches thread handles now.
+- The PIN check for Explorer's move/delete prompt runs in a fresh copy that no other program holds a handle to (F41): before, any program could open that genuine PIN prompt while able to read its memory.
+- New PINs that are easy to guess (repeats, sequences, 3 or fewer different digits) are refused; "Suggest a random PIN" on the screens that ask for one.
+- The emergency erase PIN works even during a wrong-PIN wait. Erasing deletes the TPM key first. WebView2 crash data is deleted when the app closes too.
+- Settings › This PC also shows the account type (standard or administrator), the UAC level and Secure Boot.
+- After restoring from a phone, a reminder that the transfer file is still on the phone. `update.ps1` updates an installed copy and keeps its protection.
 
 **0.8.1, 20 December 2026**
 - The phone app is now called LocalNote too: the transfer screens say so. The transfer file name is unchanged, so Private Notes 1.3 phones still work.

@@ -910,10 +910,11 @@ function startChangePin() {
 function chooseTransferFile() {
   sheet([
     { icon: 'usb', label: 'Find it on a connected phone', onClick: findOnPhone },
-    { icon: 'download', label: 'Choose the .pnt file', onClick: () => { try { Bridge.pickTransfer(); } catch (e) { toast("Couldn't open your files"); } } }
+    { icon: 'download', label: 'Choose the .pnt file', onClick: () => { S.pntFromPhone = false; try { Bridge.pickTransfer(); } catch (e) { toast("Couldn't open your files"); } } }
   ], { title: 'Restore from another device' });
 }
 async function findOnPhone() {
+  S.pntFromPhone = true; // this copies it: the phone keeps its own copy
   toast('Looking in the phone’s Download folder…', { ms: 60000 });
   const r = await api('findOnPhone');
   $$('.toast').forEach(t => t.remove());
@@ -942,7 +943,8 @@ window.__transferPicked = json => {
         S.theme = Bridge.getTheme() || S.theme; applyTheme();
         openVault(data || {});
         dialog({ title: 'Welcome back', message: 'Your notes' + (res.images ? ' and ' + res.images + (res.images === 1 ? ' image' : ' images') : '') + ' were restored from ' + res.from + '. ' +
-          (res.deleted ? 'The transfer file was deleted.' : 'Please delete the transfer file: it is no longer needed.'), confirm: 'OK', cancel: null });
+          (res.deleted ? 'The transfer file was deleted.' : 'Please delete the transfer file: it is no longer needed.') +
+          (S.pntFromPhone ? ' It’s still in the phone’s Download folder too: delete it there, because anyone who gets a copy can try to guess your PIN.' : ''), confirm: 'OK', cancel: null });
         return;
       }
       if (res.error === 'wrong_pin') return { error: 'Incorrect PIN. Use the PIN from your other device.' };

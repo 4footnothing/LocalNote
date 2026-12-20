@@ -47,7 +47,7 @@ namespace LocalNote
         readonly string[] approve; // {op, src, dest} when Explorer asked to move/delete the app
         readonly List<string> startupImports;
         byte[] page;
-        string printHtml;
+        string printHtml, crashDir;
         bool closingForReal, transferMode, quietStart;
         public int ExitCode = 1;
 
@@ -114,7 +114,8 @@ namespace LocalNote
                         "--disable-background-networking --disable-component-update --disable-breakpad --no-pings --disable-sync --disable-domain-reliability --disable-gpu-shader-disk-cache"
                 };
                 var env = await CoreWebView2Environment.CreateAsync(null, AppGuard.WebDir, opts);
-                try { foreach (var f in Directory.GetFiles(env.FailureReportFolderPath, "*", SearchOption.AllDirectories)) File.Delete(f); } catch { } // and don't keep earlier dumps on disk
+                crashDir = env.FailureReportFolderPath;
+                DeleteCrashData(); // and don't keep earlier dumps on disk
                 env.ProcessInfosChanged += (o, a) => ShieldWebView(); // a new renderer (the PDF view, a crash restart) gets shielded as it appears
                 var co = env.CreateCoreWebView2ControllerOptions();
                 co.IsInPrivateModeEnabled = true; // nothing (cache, storage, history) is written to disk
@@ -152,6 +153,12 @@ namespace LocalNote
                 MessageBox.Show("LocalNote couldn't start its window (Microsoft Edge WebView2).\n\n" + ex.Message, "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 closingForReal = true; Close();
             }
+        }
+
+        void DeleteCrashData()
+        {
+            if (crashDir == null) return;
+            try { foreach (var f in Directory.GetFiles(crashDir, "*", SearchOption.AllDirectories)) { try { File.Delete(f); } catch { } } } catch { } // one in use is skipped: the next start gets it
         }
 
         static long IdleMs()
@@ -580,6 +587,7 @@ namespace LocalNote
             vault.Post(() => drained.Set());
             vault.LockAsync();
             drained.WaitOne(5000); // let pending saves finish
+            DeleteCrashData(); // a renderer crash while unlocked leaves a dump with note text: don't leave it until the next start
             base.OnFormClosed(e);
         }
 
