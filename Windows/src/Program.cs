@@ -15,8 +15,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("LocalNote")]
 #endif
 [assembly: AssemblyProduct("LocalNote")]
-[assembly: AssemblyVersion("0.13.1.0")]
-[assembly: AssemblyFileVersion("0.13.1.0")]
+[assembly: AssemblyVersion("0.13.2.0")]
+[assembly: AssemblyFileVersion("0.13.2.0")]
 
 namespace LocalNote
 {
@@ -29,11 +29,38 @@ namespace LocalNote
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, ref COPYDATASTRUCT l);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+        [DllImport("kernel32.dll")] static extern int SetErrorMode(int mode);
+        const int SEM_FAILCRITICALERRORS = 1, SEM_NOGPFAULTERRORBOX = 2;
         [StructLayout(LayoutKind.Sequential)] struct COPYDATASTRUCT { public IntPtr dwData; public int cbData; public IntPtr lpData; }
+
+        // .NET reads these from the environment and loads the named code into this process before Main runs, ahead of the
+        // signed-DLL rule below (F44). Any program running as you can set them in HKCU\Environment. A profiler that has
+        // already loaded can't be unloaded, so if one is named we clear the variables and hand off to a fresh copy, which the
+        // CLR then starts without it; this (profiled) copy exits at once, never reaching the PIN or the vault.
+        static readonly string[] ProfilerVars = {
+            "COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "COR_PROFILER_PATH_32", "COR_PROFILER_PATH_64",
+            "CORECLR_ENABLE_PROFILING", "CORECLR_PROFILER", "CORECLR_PROFILER_PATH", "CORECLR_PROFILER_PATH_32", "CORECLR_PROFILER_PATH_64", "DOTNET_STARTUP_HOOKS" };
+
+        internal static bool ProfilerPresent()
+        {
+            foreach (var v in ProfilerVars) if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(v))) return true;
+            return false;
+        }
+
+        static bool ClearProfilerAndRelaunch(string[] args)
+        {
+            if (!ProfilerPresent()) return false;
+            foreach (var v in ProfilerVars) Environment.SetEnvironmentVariable(v, null); // the fresh copy inherits this cleaned environment
+            try { Process.Start(new ProcessStartInfo(AppGuard.ExePath, string.Join(" ", args.Select(a => "\"" + a.Replace("\"", "\\\"") + "\""))) { UseShellExecute = false }); }
+            catch { return false; } // couldn't hand off: keep running (still hardened, just couldn't shed the profiler)
+            return true;
+        }
 
         [STAThread]
         static int Main(string[] args)
         {
+            if (ClearProfilerAndRelaunch(args)) return 0; // shed an injected profiler or startup hook before anything sensitive (F44)
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // no Windows Error Reporting crash dump of this process: one could carry the key or notes (F6)
             AppGuard.HardenProcess(); // first, before anything loads a DLL (best effort: Windows 10+ always supports it)
             AppGuard.ShieldOwnProcess(); // and before any secret exists: no program running as you can read this process's memory
             Watchdog.ShieldOwnThreads(); // nor suspend or redirect one of its threads (F40); new threads are shielded by the watchdog as they appear

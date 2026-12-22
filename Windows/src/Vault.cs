@@ -504,7 +504,7 @@ namespace LocalNote
                 }
                 WriteLogFile(mainLogFile + ".new", newKey, ReadMainLog());
                 byte[] newHeader = BuildHeader(salt, Wrap(newPin, salt, newKey)), bodyIv = Rand.Bytes(12);
-                Commit(file, Bytes.Concat(newHeader, bodyIv, AesGcm.Encrypt(newKey, bodyIv, newHeader, plain))); // the switch
+                Commit(file, Bytes.Concat(newHeader, bodyIv, AesGcm.Encrypt(newKey, bodyIv, newHeader, PadBody(plain)))); // the switch
                 switched = true;
                 header = newHeader;
                 box.Dispose(); box = new KeyBox(newKey);
@@ -997,11 +997,29 @@ namespace LocalNote
         void WriteBody(byte[] plain)
         {
             byte[] iv = Rand.Bytes(12);
-            byte[] ct = Key(k => AesGcm.Encrypt(k, iv, header, plain));
+            byte[] ct = Key(k => AesGcm.Encrypt(k, iv, header, PadBody(plain)));
             Commit(file, Bytes.Concat(header, iv, ct));
         }
 
-        static byte[] DecryptBody(byte[] key, Parsed p) { return AesGcm.Decrypt(key, p.Iv, p.Header, p.Body); }
+        // vault.bin's body is padded with trailing spaces to a multiple of BODY_PAD, so the file size shows only a coarse bucket
+        // and not the exact length of the notes (the plaintext is JSON and never ends in a space). Transfer/backup files and the
+        // page always get the trimmed JSON. Older versions parse the padded JSON without trouble, so this needs no format change.
+        const int BODY_PAD = 4096;
+        internal static byte[] PadBody(byte[] plain)
+        {
+            int pad = BODY_PAD - (plain.Length % BODY_PAD); // 1..BODY_PAD spaces, so the length is always a clean multiple
+            byte[] o = new byte[plain.Length + pad];
+            Buffer.BlockCopy(plain, 0, o, 0, plain.Length);
+            for (int i = plain.Length; i < o.Length; i++) o[i] = (byte)' ';
+            return o;
+        }
+        internal static byte[] Unpad(byte[] plain)
+        {
+            int n = plain.Length;
+            while (n > 0 && plain[n - 1] == (byte)' ') n--;
+            return n == plain.Length ? plain : Bytes.Slice(plain, 0, n);
+        }
+        static byte[] DecryptBody(byte[] key, Parsed p) { return Unpad(AesGcm.Decrypt(key, p.Iv, p.Header, p.Body)); }
 
         /// <summary>Writes a file safely: a temporary file first, flushed to disk, then swapped in with one rename.</summary>
         void Commit(string target, byte[] content)

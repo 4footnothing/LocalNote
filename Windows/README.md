@@ -79,6 +79,12 @@ A copy of the exe never carries notes. Opening a copy says so.
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag (`windows-a.b.c` since 0.8.1) and a GitHub release.
 
+**0.13.2, 22 December 2026**
+- No Windows crash dump of the app is written any more (it could have held note text in memory); the earlier "exclude from Error Reporting" step didn't stop dumps on PCs with machine-wide crash dumps turned on (F6).
+- The notes file is padded so its size no longer reveals roughly how much text a note holds (F8).
+- If another program plants a .NET "profiler" to run code inside LocalNote at startup, LocalNote now restarts itself clean and the planted code never reaches your notes (F44).
+- The audit is corrected: a program running as you can load code into the WebView2 browser process through a Windows hook; the decrypted notes live in a separate, locked-down process where that same code can't load, and no note read was achieved, but this is now documented honestly rather than marked fixed (F24).
+
 **0.13.1, 22 December 2026**
 - Fixed: a program that opened LocalNote's browser folder before LocalNote started could see its page. LocalNote now insists on having that folder to itself, and doesn't open otherwise (F43).
 - The watchdog also notices injected code by where its thread starts, even when the program that injected it has already let go (F42).

@@ -44,6 +44,7 @@ static class Tests
             MediaClean();
             VaultLifecycle();
             Hardening080();
+            Padding();
             Protection();
             Hardening(); // last: the process stays hardened afterwards
         }
@@ -101,6 +102,19 @@ static class Tests
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int tid);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+    static void Padding()
+    {
+        var json = Encoding.UTF8.GetBytes("{\"v\":1,\"notes\":[{\"title\":\"Hi\",\"html\":\"<div>x</div>\"}]}");
+        var padded = Vault.PadBody(json);
+        Check(padded.Length % 4096 == 0 && padded.Length > json.Length, "Body padding: padded up to a 4 KiB multiple");
+        Check(Rand.Hex(Vault.Unpad(padded)) == Rand.Hex(json), "Body padding: unpadding restores the exact JSON");
+        Check(Vault.PadBody(Encoding.UTF8.GetBytes(new string('a', 5000))).Length == 8192, "Body padding: 5000 bytes become 8192");
+        Check(!Program.ProfilerPresent(), "Profiler check: none set in the test environment");
+        Environment.SetEnvironmentVariable("COR_PROFILER", "{test-clsid}");
+        try { Check(Program.ProfilerPresent(), "Profiler check: COR_PROFILER is detected"); }
+        finally { Environment.SetEnvironmentVariable("COR_PROFILER", null); }
+    }
 
     static void Argon()
     {
