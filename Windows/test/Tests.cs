@@ -85,8 +85,19 @@ static class Tests
         Check(after == IntPtr.Zero && wait != IntPtr.Zero, "Thread shield: now refused (even to this process by id); waiting on it still works");
         if (after != IntPtr.Zero) CloseHandle(after);
         if (wait != IntPtr.Zero) CloseHandle(wait);
+        // F42: a thread that starts in plain memory instead of a loaded module, as injected code does. Created suspended and never run.
+        Check(Process.GetCurrentProcess().Threads.Cast<ProcessThread>().All(x => !Watchdog.StartsOutsideModules((IntPtr)(-1), x.Id)), "Injected thread check: every normal thread of this process passes");
+        IntPtr page = VirtualAlloc(IntPtr.Zero, (IntPtr)4096, 0x3000, 4 /* read/write, not executable */); int odd;
+        IntPtr susp = CreateThread(IntPtr.Zero, IntPtr.Zero, page, IntPtr.Zero, 4 /* CREATE_SUSPENDED */, out odd);
+        Check(susp != IntPtr.Zero && Watchdog.StartsOutsideModules((IntPtr)(-1), odd), "Injected thread check: a thread starting outside every module is caught");
+        AppGuard.ShieldThread(odd);
+        Check(Watchdog.StartsOutsideModules((IntPtr)(-1), odd), "Injected thread check: still works on a shielded thread");
+        TerminateThread(susp, 0); CloseHandle(susp);
         stop.Set(); t.Join();
     }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr VirtualAlloc(IntPtr at, IntPtr size, int type, int protect);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr CreateThread(IntPtr sec, IntPtr stack, IntPtr start, IntPtr arg, int flags, out int tid);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool TerminateThread(IntPtr h, int code);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int tid);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);

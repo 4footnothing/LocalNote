@@ -79,6 +79,11 @@ A copy of the exe never carries notes. Opening a copy says so.
 
 Versions are **a.b.c**: a = main version (0 while LocalNote is in beta), b = update (new features, new encryption and the like), c = bug fix. Each version is a git tag (`windows-a.b.c` since 0.8.1) and a GitHub release.
 
+**0.13.1, 22 December 2026**
+- Fixed: a program that opened LocalNote's browser folder before LocalNote started could see its page. LocalNote now insists on having that folder to itself, and doesn't open otherwise (F43).
+- The watchdog also notices injected code by where its thread starts, even when the program that injected it has already let go (F42).
+- New automated test of hostile notes against the page's sanitizer.
+
 **0.13.0, 21 December 2026**
 - Backup reminder: after unlocking, a reminder with a *Back up* button once the last backup is older than a month (or a week, or never: Settings › Backup reminder), at most every 3 days. Settings shows when the last backup was. Kept inside the encrypted notes; nothing runs while LocalNote is locked or closed.
 

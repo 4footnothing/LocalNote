@@ -14,7 +14,9 @@ namespace LocalNote
     /// up), and not one that grabs a brand-new thread before it's shielded. All show up in Windows' handle table, which any
     /// program can list. A holder with memory or code rights that is a desktop program (not the kernel, a system service or
     /// the app's own processes) is an intruder.
-    /// It's a tripwire, not a wall: a driver, a SYSTEM service, or a quick open-use-close between checks isn't seen.
+    /// A quick open-use-close between checks leaves no handle, but code injected that way usually runs on a new thread that
+    /// starts outside every loaded exe and DLL, so new threads are checked for that too (F42).
+    /// It's a tripwire, not a wall: a driver, a SYSTEM service, a quick read, or an injected thread that ends within 100 ms isn't seen.
     /// </summary>
     static class Watchdog
     {
@@ -24,6 +26,9 @@ namespace LocalNote
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(int access, bool inherit, int pid);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll")] static extern int GetThreadId(IntPtr thread);
+        [DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int tid);
+        [DllImport("ntdll.dll")] static extern int NtQueryInformationThread(IntPtr thread, int cls, out IntPtr value, int len, IntPtr ret);
+        [DllImport("kernel32.dll")] static extern IntPtr VirtualQueryEx(IntPtr process, IntPtr address, byte[] info, IntPtr len);
         [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder s, ref int n);
 
@@ -38,6 +43,9 @@ namespace LocalNote
 
         /// <summary>Threads of the app's processes: thread id → our own wait + query handle (used to find them in the handle table).</summary>
         static readonly Dictionary<int, IntPtr> threads = new Dictionary<int, IntPtr>();
+
+        /// <summary>Set for good once a thread running injected code is seen: this process can't be trusted again, only a new one.</summary>
+        static bool injected;
 
         /// <summary>The first intruder seen ("name.exe (pid)"), or null. Set by the background check.</summary>
         public static volatile string Intruder;
@@ -90,6 +98,24 @@ namespace LocalNote
         }
 
         /// <summary>
+        /// Did this thread start outside every loaded exe and DLL? Threads of Windows, .NET and WebView2 all start inside one;
+        /// raw injected code doesn't (and the app refuses unsigned DLLs). False if the thread is already gone.
+        /// </summary>
+        public static bool StartsOutsideModules(IntPtr process, int tid)
+        {
+            IntPtr t = OpenThread(0x40 /* THREAD_QUERY_INFORMATION */, false, tid), start;
+            if (t == IntPtr.Zero) return false;
+            try
+            {
+                if (NtQueryInformationThread(t, 9 /* ThreadQuerySetWin32StartAddress */, out start, IntPtr.Size, IntPtr.Zero) != 0 || start == IntPtr.Zero) return false;
+                var info = new byte[48]; // MEMORY_BASIC_INFORMATION
+                if (VirtualQueryEx(process, start, info, (IntPtr)info.Length) == IntPtr.Zero) return false;
+                return BitConverter.ToInt32(info, IntPtr.Size == 8 ? 40 : 24) != 0x1000000; // Type: MEM_IMAGE
+            }
+            finally { CloseHandle(t); }
+        }
+
+        /// <summary>
         /// Shields every not-yet-shielded thread of the given processes and keeps a wait handle to each; forgets threads that
         /// have ended. True if any thread was new. Callers hold the lock on threads.
         /// </summary>
@@ -106,7 +132,7 @@ namespace LocalNote
                     int tid = GetThreadId(next);
                     keep = tid != 0 && !threads.ContainsKey(tid);
                     if (tid != 0) seen.Add(tid);
-                    if (keep) { AppGuard.ShieldThread(tid); threads[tid] = next; added = true; }
+                    if (keep) { if (StartsOutsideModules(p, tid)) injected = true; AppGuard.ShieldThread(tid); threads[tid] = next; added = true; }
                     cur = next;
                 }
                 if (cur != IntPtr.Zero && !keep) CloseHandle(cur);
@@ -170,7 +196,7 @@ namespace LocalNote
                             var tree = new HashSet<int>(AppGuard.Descendants("msedgewebview2.exe")) { Me };
                             foreach (int pid in new List<int>(handles.Keys)) if (!tree.Contains(pid)) { CloseHandle(handles[pid]); handles.Remove(pid); }
                             foreach (int pid in tree) if (!handles.ContainsKey(pid)) { IntPtr h = OpenProcess(QUERY_LIMITED | SYNCHRONIZE, false, pid); if (h != IntPtr.Zero) handles[pid] = h; }
-                            string found = Check(tree, handles, threads.Values);
+                            string found = Check(tree, handles, threads.Values) ?? (injected ? "Code injected by an unknown program" : null);
                             bool fresh = found != null && Intruder == null;
                             Intruder = found;
                             if (fresh && Found != null) Found(found);

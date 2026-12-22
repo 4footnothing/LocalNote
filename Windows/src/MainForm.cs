@@ -108,12 +108,15 @@ namespace LocalNote
                 page = AppGuard.Resource("LocalNote.index.html");
                 var opts = new CoreWebView2EnvironmentOptions
                 {
+                    ExclusiveUserDataFolderAccess = true, // or any program running as you can join this browser process and read the open page (F43)
                     IsCustomCrashReportingEnabled = true, // a renderer dump can hold note text: never send it to Microsoft (the default follows Windows' diagnostic setting)
                     // No background traffic: no SmartScreen lookups, component updates, crash uploads or "suggestions".
                     AdditionalBrowserArguments = "--disable-features=msSmartScreenProtection,AutofillServerCommunication,msEdgeTranslate,msReadAloud,SpareRendererForSitePerProcess " +
                         "--disable-background-networking --disable-component-update --disable-breakpad --no-pings --disable-sync --disable-domain-reliability --disable-gpu-shader-disk-cache"
                 };
-                var env = await CoreWebView2Environment.CreateAsync(null, AppGuard.WebDir, opts);
+                string webDir = approve == null ? AppGuard.WebDir : Path.Combine(AppGuard.WebDir, "approve"); // Explorer's PIN check can run beside the open app
+                await AppGuard.BrowserGone(webDir);
+                var env = await CoreWebView2Environment.CreateAsync(null, webDir, opts);
                 crashDir = env.FailureReportFolderPath;
                 DeleteCrashData(); // and don't keep earlier dumps on disk
                 env.ProcessInfosChanged += (o, a) => ShieldWebView(); // a new renderer (the PDF view, a crash restart) gets shielded as it appears
@@ -150,7 +153,7 @@ namespace LocalNote
             }
             catch (Exception ex)
             {
-                MessageBox.Show("LocalNote couldn't start its window (Microsoft Edge WebView2).\n\n" + ex.Message, "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("LocalNote couldn't start its window (Microsoft Edge WebView2).\n\n" + ex.Message + "\n\nIf this keeps happening after restarting the PC, another program may be holding LocalNote's browser folder. If you don't know why, scan the PC.", "LocalNote", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 closingForReal = true; Close();
             }
         }
@@ -490,7 +493,7 @@ namespace LocalNote
 
         void Warn(string name)
         {
-            MessageBox.Show(this, name + " has access to LocalNote's memory: it opened LocalNote's processes with rights to read or change them. Only administrators can do that once LocalNote is running, or a program that started LocalNote itself.\n\nLocalNote locked and pauses PIN entry while that access lasts. If you don't know this program, it may be malware: don't enter your PIN, and scan the PC.", "LocalNote - another program is watching", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, name + " has access to LocalNote's memory: it opened LocalNote's processes with rights to read or change them. Only administrators can do that once LocalNote is running, or a program that started LocalNote itself.\n\nLocalNote locked and pauses PIN entry while that access lasts. If PIN entry stays paused, close LocalNote and open it again. If you don't know this program, it may be malware: don't enter your PIN, and scan the PC.", "LocalNote - another program is watching", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         protected override void OnShown(EventArgs e)

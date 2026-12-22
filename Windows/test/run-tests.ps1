@@ -26,4 +26,6 @@ $src = Get-ChildItem "$root\src\*.cs" | ForEach-Object { $_.FullName }
 if ($LASTEXITCODE) { throw 'test build failed' }
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 & "$out\Tests.exe" $java $Samples
-exit $LASTEXITCODE
+$failed = $LASTEXITCODE
+if (Get-Command node -ErrorAction SilentlyContinue) { & node "$PSScriptRoot\sanitizer.js"; $failed += $LASTEXITCODE } else { 'SKIP Sanitizer: needs Node.js' }
+exit $failed

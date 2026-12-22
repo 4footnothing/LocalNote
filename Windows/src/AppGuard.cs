@@ -360,6 +360,21 @@ namespace LocalNote
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32 e);
 
         /// <summary>
+        /// Waits (10 s at most) until no browser process uses this WebView2 folder: after a lock, the previous window's browser
+        /// takes a moment to close, and with exclusive access a new one can't start until it has. The browser keeps its lock file
+        /// open for as long as it runs, so the file is gone or can be deleted (left by a power cut) once the folder is free.
+        /// </summary>
+        public static async System.Threading.Tasks.Task BrowserGone(string webDir)
+        {
+            string f = Path.Combine(webDir, "EBWebView", "lockfile");
+            for (int i = 0; i < 100 && File.Exists(f); i++)
+            {
+                try { File.Delete(f); return; } catch { }
+                await System.Threading.Tasks.Task.Delay(100);
+            }
+        }
+
+        /// <summary>
         /// Every process named exe below this one (WebView2's browser, renderers, GPU, utilities and its crash handler).
         /// The crash handler holds full-access handles to the others, so leaving it open would let a program copy one of those.
         /// </summary>
