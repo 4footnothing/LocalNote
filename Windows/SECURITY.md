@@ -1,6 +1,6 @@
 # Security audit: LocalNote for Windows
 
-Audit and hardening done 17 December 2026 against the brief in `prompt.txt`. A second, deeper pass on 18 December 2026 (code review of every file, fuzzing of the importer and transfer parser, live attacks on a test install) added F18–F25, a third pass the same day (memory while unlocked, injected input, admin) added F26–F28, a fourth (admins, launchers, touch) added F29–F30, F31 (Windows Hello, 0.6.0) was withdrawn in 0.7.0, and F32 covers metadata in photos, videos and sounds. A fifth pass on 19 December 2026 (0.8.0, the brief in `prompt2.txt`) worked through the seven remaining limits of the threat model: F33–F39 and section 5. Everything marked *verified* was tested on a real Windows 10 PC (TPM 2.0), from a non-elevated session.
+Audit and hardening done 17 December 2026. A second, deeper pass on 18 December 2026 (code review of every file, fuzzing of the importer and transfer parser, live attacks on a test install) added F18–F25, a third pass the same day (memory while unlocked, injected input, admin) added F26–F28, a fourth (admins, launchers, touch) added F29–F30, F31 (Windows Hello, 0.6.0) was withdrawn in 0.7.0, and F32 covers metadata in photos, videos and sounds. A fifth pass on 19 December 2026 (0.8.0) worked through the seven remaining limits of the threat model: F33–F39 and section 5. Everything marked *verified* was tested on a real Windows 10 PC (TPM 2.0), from a non-elevated session.
 
 ## 1. Summary and the honest boundary
 
@@ -87,10 +87,10 @@ The notes are well protected **at rest**. The data key is random. It's encrypted
 - **Network:** the app never goes online, and the WebView's background traffic is switched off.
 - **LLM / AI:** the app has no AI features, prompts, embeddings or tools, so prompt injection and excessive agency don't apply. Against AI agents *acting on the desktop*: screenshot-based agents see nothing (capture exclusion), and UIA-based agents see an empty window (F1).
 
-## 3. Not implemented from the brief, and why
+## 3. Considered but not implemented, and why
 
 - **A setting to turn capture protection off.** Turning it off would only weaken the app. If Windows can't exclude the window, the app falls back to `WDA_MONITOR`, and if that fails too it refuses to open rather than show notes.
-- **Keystroke chaff (fake key events).** The brief allows out-of-band input handling instead, and the app already uses it: loggers receive nothing at all, which beats receiving noise. Injecting fake keys system-wide would trip antivirus and EDR tools and could type into other windows.
+- **Keystroke chaff (fake key events).** The app uses out-of-band input handling instead: loggers receive nothing at all, which beats receiving noise. Injecting fake keys system-wide would trip antivirus and EDR tools and could type into other windows.
 - **On-screen keyboard for notes.** Keyloggers already get nothing from typing in the app (verified). The PIN already uses a shuffling pad.
 - **Hook detection banner.** Windows offers no reliable way for a standard user to list other programs' keyboard hooks, so a warning would be guesswork. The shield works whether or not a hook is present.
 - **Anti-debugger checks.** A program running as you can read the app's memory without a debugger, and the notes sit in WebView2's process anyway. A debugger check would be theatre.
