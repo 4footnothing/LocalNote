@@ -12,3 +12,5 @@ __pycache__/
 /PrivateNotes-source.zip
 bin/
 obj/
+/review*.txt
+/LocalNote-overview.txt
